@@ -25,6 +25,14 @@ const normalizeOptions = (options) => {
 
 const isArabicText = (text) => /[\u0600-\u06FF]/.test(String(text || ''));
 
+const escapeHtml = (value) =>
+    String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
 function GuruDashboard({
     user,
     onLogout,
@@ -402,49 +410,96 @@ function GuruDashboard({
         e.target.value = null;
     };
 
-    // --- HANDLER EXPORT REKAP NILAI KE EXCEL ---
+    // --- HANDLER EXPORT REKAP NILAI KE EXCEL (SIMPEL + TANDA MERAH REMEDI) ---
     const handleExportResultsExcel = () => {
         if (filteredResults.length === 0) {
             showToast('Belum ada data nilai siswa untuk diekspor.', 'warning');
             return;
         }
 
-        const exportRows = filteredResults.map((res, idx) => {
-            const matchedExam = examsList.find(e => e.id === res.examId);
-            const kkm = matchedExam?.kkm || 75;
-            const status = res.score >= kkm ? 'TUNTAS' : 'REMIDI';
+        const tableRowsHtml = filteredResults
+            .map((res, idx) => {
+                const matchedExam = examsList.find(e => e.id === res.examId);
+                const kkm = matchedExam?.kkm || 75;
+                const isRemedi = Number(res.score) < kkm;
+                const status = isRemedi ? 'REMEDI' : 'TUNTAS';
 
-            return {
-                'No': idx + 1,
-                'Nama Siswa': res.studentName,
-                'Kelas': res.grade,
-                'Mata Pelajaran': res.subject,
-                'Nama Asesmen': res.name,
-                'KKM': kkm,
-                'Nilai Akhir': res.score,
-                'Status': status,
-                'Peringatan Layar': res.violationCount || 0,
-                'Waktu Selesai': res.date,
-            };
+                const rowBg = isRemedi ? '#FEE2E2' : '#FFFFFF';
+                const textColor = isRemedi ? '#B91C1C' : '#111827';
+                const statusBg = isRemedi ? '#FCA5A5' : '#DCFCE7';
+                const statusColor = isRemedi ? '#991B1B' : '#166534';
+
+                return `
+                    <tr style="background-color:${rowBg}; color:${textColor};">
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; text-align:center;">${idx + 1}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; font-weight:${isRemedi ? '700' : '400'};">${escapeHtml(res.studentName)}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; text-align:center;">${escapeHtml(res.grade)}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px;">${escapeHtml(res.subject)}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; text-align:center; font-weight:700;">${escapeHtml(res.score)}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; text-align:center; font-weight:700; background-color:${statusBg}; color:${statusColor};">${status}</td>
+                    </tr>
+                `;
+            })
+            .join('');
+
+        const excelHtml = `
+            <html xmlns:o="urn:schemas-microsoft-com:office:office"
+                  xmlns:x="urn:schemas-microsoft-com:office:excel"
+                  xmlns="http://www.w3.org/TR/REC-html40">
+            <head>
+                <meta charset="UTF-8" />
+                <!--[if gte mso 9]>
+                <xml>
+                    <x:ExcelWorkbook>
+                        <x:ExcelWorksheets>
+                            <x:ExcelWorksheet>
+                                <x:Name>Rekap Nilai Siswa</x:Name>
+                                <x:WorksheetOptions>
+                                    <x:DisplayGridlines/>
+                                </x:WorksheetOptions>
+                            </x:ExcelWorksheet>
+                        </x:ExcelWorksheets>
+                    </x:ExcelWorkbook>
+                </xml>
+                <![endif]-->
+                <style>
+                    table { border-collapse: collapse; font-family: Calibri, Arial, sans-serif; font-size: 11pt; }
+                    th { background-color: #1E293B; color: #FFFFFF; font-weight: 700; border: 1px solid #CBD5E1; padding: 8px 12px; text-align: center; }
+                </style>
+            </head>
+            <body>
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width:45px;">No</th>
+                            <th style="width:240px;">Nama Siswa</th>
+                            <th style="width:70px;">Kelas</th>
+                            <th style="width:210px;">Mapel</th>
+                            <th style="width:100px;">Nilai Akhir</th>
+                            <th style="width:110px;">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${tableRowsHtml}
+                    </tbody>
+                </table>
+            </body>
+            </html>
+        `;
+
+        const blob = new Blob(['\ufeff', excelHtml], {
+            type: 'application/vnd.ms-excel;charset=utf-8;',
         });
+        const downloadUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = `Rekap_Nilai_Siswa_${new Date().toISOString().slice(0, 10)}.xls`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(downloadUrl);
 
-        const ws = XLSX.utils.json_to_sheet(exportRows);
-        ws['!cols'] = [
-            { wch: 5 },
-            { wch: 30 },
-            { wch: 8 },
-            { wch: 28 },
-            { wch: 28 },
-            { wch: 8 },
-            { wch: 12 },
-            { wch: 12 },
-            { wch: 16 },
-            { wch: 22 },
-        ];
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Rekap Nilai Siswa');
-        XLSX.writeFile(wb, `Rekap_Nilai_Siswa_${new Date().toISOString().slice(0, 10)}.xlsx`);
-        showToast('Rekap Nilai Siswa berhasil diekspor ke Excel!', 'success');
+        showToast('Rekap Nilai Siswa berhasil diekspor (Status Remedi ditandai merah)!', 'success');
     };
 
     return (
@@ -1181,7 +1236,7 @@ function GuruDashboard({
                                 className="start-button"
                                 style={{ marginLeft: 'auto' }}
                             >
-                                Export Rekap Nilai (.xlsx)
+                                Export Rekap Nilai (.xls)
                             </button>
                         </div>
 
