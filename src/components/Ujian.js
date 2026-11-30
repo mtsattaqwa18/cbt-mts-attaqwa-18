@@ -2,7 +2,9 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './Ujian.css';
 
 const LABELS = ['A', 'B', 'C', 'D'];
-const MAX_VIOLATIONS = 3; // Batas maksimal pindah tab sebelum otomatis selesai
+const MAX_WARNINGS = 3; // Maksimal 3x peringatan; pelanggaran ke-4 otomatis selesai
+const FORCE_SUBMIT_VIOLATION_COUNT = MAX_WARNINGS + 1;
+const VIOLATION_DEBOUNCE_MS = 250; // Jeda rapat agar pelanggaran berturut-turut tetap terdeteksi ketat
 
 const normalizeOptions = (options) => {
     if (Array.isArray(options)) return options;
@@ -107,7 +109,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
         return remainingSeconds;
     });
 
-    // State pelacakan pindah tab / keluar layar
+    // State pelacakan pindah tab / panel atas / keluar layar (1x-3x peringatan, ke-4 otomatis selesai)
     const [violationCount, setViolationCount] = useState(() => {
         const saved = savedSessionRef.current;
         return saved && typeof saved.violationCount === 'number' ? saved.violationCount : 0;
@@ -168,7 +170,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
     }, [questions, answers]);
 
     const handleSubmit = useCallback(
-        (isForced = false) => {
+        (isForced = false, finalViolationCount = violationCount) => {
             if (isSubmittedRef.current) return;
 
             const totalAnswered = Object.keys(answers).length;
@@ -186,7 +188,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
             isSubmittedRef.current = true;
             clearSavedSession();
             const score = calculateScore();
-            onFinish(score, answers, violationCount);
+            onFinish(score, answers, finalViolationCount);
         },
         [calculateScore, onFinish, answers, questions.length, violationCount, clearSavedSession]
     );
@@ -221,26 +223,25 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
     // Auto-submit saat waktu habis
     useEffect(() => {
         if (isExamStarted && timeLeft === 0 && !isSubmittedRef.current) {
-            handleSubmit(true);
+            handleSubmit(true, violationCount);
         }
-    }, [isExamStarted, timeLeft, handleSubmit]);
+    }, [isExamStarted, timeLeft, handleSubmit, violationCount]);
 
-    // --- DETEKSI PINDAH TAB / KELUAR LAYAR ---
+    // --- DETEKSI KETAT PINDAH TAB / PANEL ATAS / KELUAR LAYAR ---
     useEffect(() => {
         if (!isExamStarted || !hasEnoughQuestions) return;
 
         const triggerViolation = () => {
             if (isSubmittedRef.current) return;
 
-            // Debounce 1 detik agar event visibilitychange & blur tidak terhitung ganda
             const now = Date.now();
-            if (now - lastViolationTimeRef.current < 1000) return;
+            if (now - lastViolationTimeRef.current < VIOLATION_DEBOUNCE_MS) return;
             lastViolationTimeRef.current = now;
 
             setViolationCount(prev => {
                 const nextCount = prev + 1;
-                if (nextCount >= MAX_VIOLATIONS) {
-                    handleSubmit(true);
+                if (nextCount >= FORCE_SUBMIT_VIOLATION_COUNT) {
+                    handleSubmit(true, nextCount);
                 } else {
                     setShowViolationModal(true);
                 }
@@ -249,12 +250,20 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
         };
 
         const handleVisibilityChange = () => {
-            if (document.hidden) {
+            if (document.hidden || document.visibilityState === 'hidden') {
                 triggerViolation();
             }
         };
 
         const handleWindowBlur = () => {
+            triggerViolation();
+        };
+
+        const handleDocumentBlur = () => {
+            triggerViolation();
+        };
+
+        const handlePageHide = () => {
             triggerViolation();
         };
 
@@ -267,11 +276,15 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
 
         document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('blur', handleWindowBlur);
+        document.addEventListener('blur', handleDocumentBlur, true);
+        window.addEventListener('pagehide', handlePageHide);
         window.addEventListener('beforeunload', handleBeforeUnload);
 
         return () => {
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('blur', handleWindowBlur);
+            document.removeEventListener('blur', handleDocumentBlur, true);
+            window.removeEventListener('pagehide', handlePageHide);
             window.removeEventListener('beforeunload', handleBeforeUnload);
         };
     }, [isExamStarted, hasEnoughQuestions, handleSubmit]);
@@ -316,9 +329,9 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                 <p style={{ fontWeight: 600, fontSize: '1.05rem', marginTop: '20px' }}>
                     Asesmen akan dimulai dalam {prepCountdown} detik...
                 </p>
-                <p style={{ color: '#ef4444', fontSize: '0.9rem', maxWidth: '460px', margin: '8px auto 0' }}>
+                <p style={{ color: '#ef4444', fontSize: '0.9rem', maxWidth: '500px', margin: '8px auto 0' }}>
                     <i className="fas fa-exclamation-triangle" style={{ marginRight: '6px' }}></i>
-                    Perhatian: Dilarang berpindah tab atau keluar dari layar browser selama asesmen berlangsung (Maksimal {MAX_VIOLATIONS}x pelanggaran).
+                    Perhatian: Dilarang berpindah tab, menarik panel notifikasi/pengaturan, atau keluar dari layar browser selama asesmen berlangsung (Maksimal {MAX_WARNINGS}x peringatan; pelanggaran ke-{FORCE_SUBMIT_VIOLATION_COUNT} otomatis selesai).
                 </p>
             </div>
         );
@@ -356,7 +369,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
 
     return (
         <div className="ujian-container">
-            {/* MODAL PERINGATAN PINDAH TAB / KELUAR LAYAR */}
+            {/* MODAL PERINGATAN PINDAH TAB / PANEL ATAS / KELUAR LAYAR */}
             {showViolationModal && (
                 <div className="violation-overlay">
                     <div className="violation-modal">
@@ -365,13 +378,13 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                         </div>
                         <h3>Peringatan Pelanggaran Layar!</h3>
                         <p>
-                            Sistem mendeteksi Anda berpindah tab atau keluar dari halaman asesmen.
+                            Sistem mendeteksi Anda berpindah tab, membuka panel atas, atau keluar dari halaman asesmen.
                         </p>
                         <div className="violation-counter-box">
-                            Peringatan ke-<strong>{violationCount}</strong> dari <strong>{MAX_VIOLATIONS}</strong>
+                            Peringatan ke-<strong>{violationCount}</strong> dari <strong>{MAX_WARNINGS}</strong>
                         </div>
                         <p style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-                            Jika mencapai {MAX_VIOLATIONS} kali pelanggaran, asesmen akan otomatis dikumpulkan.
+                            Jika terjadi pelanggaran ke-{FORCE_SUBMIT_VIOLATION_COUNT} (setelah {MAX_WARNINGS}x peringatan), asesmen akan otomatis dikumpulkan.
                         </p>
                         <button
                             type="button"
@@ -392,7 +405,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                     </h2>
                     {violationCount > 0 && (
                         <small style={{ color: '#ef4444', fontWeight: 600 }}>
-                            Peringatan Keluar Layar: {violationCount}/{MAX_VIOLATIONS}
+                            Peringatan Keluar Layar: {violationCount}/{MAX_WARNINGS}
                         </small>
                     )}
                 </div>

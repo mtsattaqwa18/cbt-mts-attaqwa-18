@@ -121,7 +121,7 @@ function SiswaDashboard({
                         className={activeTab === 'history' ? 'active' : ''}
                         onClick={() => setActiveTab('history')}
                     >
-                        Riwayat Hasil ({completedExams.length})
+                        Riwayat Ujian ({completedExams.length})
                     </button>
                 </div>
 
@@ -152,7 +152,7 @@ function SiswaDashboard({
                                 </h3>
                                 <ul>
                                     <li>
-                                        <strong>Dilarang</strong> membuka aplikasi atau tab lain selama asesmen berlangsung.
+                                        <strong>Dilarang</strong> membuka aplikasi atau tab lain selama asesmen berlangsung (maksimal 3x peringatan, pelanggaran ke-4 ujian otomatis selesai).
                                     </li>
                                     <li>Gunakan kertas buram untuk membantu menghitung.</li>
                                     <li>Pilihlah salah satu jawaban yang Anda anggap paling benar.</li>
@@ -248,10 +248,10 @@ function SiswaDashboard({
                     </div>
                 )}
 
-                {/* === TAB 3: RIWAYAT HASIL UJIAN === */}
+                {/* === TAB 3: RIWAYAT UJIAN YANG SUDAH DILAKUKAN (TANPA NILAI) === */}
                 {activeTab === 'history' && (
                     <div>
-                        <h3 className="siswa-section-title">Riwayat Nilai Asesmen Anda</h3>
+                        <h3 className="siswa-section-title">Daftar Asesmen yang Sudah Dikerjakan</h3>
 
                         {completedExams.length > 0 ? (
                             <div className="table-responsive">
@@ -261,7 +261,7 @@ function SiswaDashboard({
                                             <th>No.</th>
                                             <th>Mata Pelajaran</th>
                                             <th>Nama Asesmen</th>
-                                            <th>Nilai</th>
+                                            <th>Status</th>
                                             <th>Waktu Selesai</th>
                                             {onViewDetail && <th>Aksi</th>}
                                         </tr>
@@ -275,9 +275,19 @@ function SiswaDashboard({
                                                     <strong>{res.name}</strong>
                                                 </td>
                                                 <td>
-                                                    <strong style={{ fontSize: '1.08rem', color: 'var(--mts-g)' }}>
-                                                        {res.score}
-                                                    </strong>
+                                                    <span
+                                                        style={{
+                                                            display: 'inline-block',
+                                                            padding: '4px 10px',
+                                                            borderRadius: '999px',
+                                                            fontSize: '0.82rem',
+                                                            fontWeight: 600,
+                                                            backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                                                            color: 'var(--mts-g, #059669)',
+                                                        }}
+                                                    >
+                                                        Sudah Dikerjakan
+                                                    </span>
                                                 </td>
                                                 <td>{res.date}</td>
                                                 {onViewDetail && (
