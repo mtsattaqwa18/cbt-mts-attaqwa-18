@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './Ujian.css';
 
 const LABELS = ['A', 'B', 'C', 'D'];
@@ -23,43 +23,133 @@ const shuffleArray = (arr) => {
 
 const isArabicText = (text) => /[\u0600-\u06FF]/.test(String(text || ''));
 
+const buildSessionQuestions = (exam, bankSoal) => {
+    const filtered = (Array.isArray(bankSoal) ? bankSoal : []).filter(
+        q => q && q.subject === exam.subject && Number(q.grade) === Number(exam.grade)
+    );
+
+    const orderedQuestions = exam.shuffleQuestions ? shuffleArray(filtered) : filtered;
+    const selectedQuestions = orderedQuestions.slice(0, Number(exam.totalQuestions));
+
+    return selectedQuestions.map(q => {
+        const rawOpts = normalizeOptions(q.options);
+        const mappedOptions = rawOpts.map((text, idx) => ({
+            text,
+            originalKey: LABELS[idx],
+        }));
+
+        return {
+            ...q,
+            displayOptions: exam.shuffleOptions ? shuffleArray(mappedOptions) : mappedOptions,
+        };
+    });
+};
+
+const loadSavedSession = (sessionKey) => {
+    try {
+        const raw = localStorage.getItem(sessionKey);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (err) {
+        return null;
+    }
+};
+
 function Ujian({ exam, onFinish, bankSoal = [] }) {
-    const questions = useMemo(() => {
-        const filtered = bankSoal.filter(
-            q => q.subject === exam.subject && Number(q.grade) === Number(exam.grade)
-        );
+    const sessionKey = `cbt_exam_session_${exam.id}_${exam.subject}_${exam.grade}`;
+    const savedSessionRef = useRef(loadSavedSession(sessionKey));
 
-        const orderedQuestions = exam.shuffleQuestions ? shuffleArray(filtered) : filtered;
-        const selectedQuestions = orderedQuestions.slice(0, exam.totalQuestions);
+    // Kunci daftar soal sekali saja saat komponen dipasang agar update bankSoal dari Firebase tidak mengacak ulang
+    const [questions] = useState(() => {
+        const saved = savedSessionRef.current;
+        if (saved && Array.isArray(saved.questions) && saved.questions.length >= Number(exam.totalQuestions)) {
+            return saved.questions;
+        }
+        return buildSessionQuestions(exam, bankSoal);
+    });
 
-        return selectedQuestions.map(q => {
-            const rawOpts = normalizeOptions(q.options);
-            const mappedOptions = rawOpts.map((text, idx) => ({
-                text,
-                originalKey: LABELS[idx],
-            }));
+    const hasEnoughQuestions = questions.length >= Number(exam.totalQuestions);
 
-            return {
-                ...q,
-                displayOptions: exam.shuffleOptions ? shuffleArray(mappedOptions) : mappedOptions,
-            };
-        });
-    }, [bankSoal, exam.subject, exam.grade, exam.totalQuestions, exam.shuffleQuestions, exam.shuffleOptions]);
+    // Hitung sisa waktu berdasarkan endTime tersimpan agar reload di HP tidak menambah/mereset waktu ujian
+    const endTimeRef = useRef(
+        (() => {
+            const saved = savedSessionRef.current;
+            if (saved && typeof saved.endTime === 'number' && saved.endTime > Date.now()) {
+                return saved.endTime;
+            }
+            return Date.now() + Number(exam.timeLimit) * 1000;
+        })()
+    );
 
-    // Countdown persiapan 5 detik sebelum soal dimulai
-    const [prepCountdown, setPrepCountdown] = useState(5);
+    const [prepCountdown, setPrepCountdown] = useState(() => {
+        const saved = savedSessionRef.current;
+        if (saved && saved.prepDone) return 0;
+        return 5;
+    });
     const isExamStarted = prepCountdown === 0;
 
-    const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-    const [answers, setAnswers] = useState({});
-    const [timeLeft, setTimeLeft] = useState(exam.timeLimit);
+    const [currentQuestionIndex, setCurrentQuestionIndex] = useState(() => {
+        const saved = savedSessionRef.current;
+        if (saved && typeof saved.currentQuestionIndex === 'number') {
+            return Math.min(Math.max(0, saved.currentQuestionIndex), Math.max(0, questions.length - 1));
+        }
+        return 0;
+    });
+
+    const [answers, setAnswers] = useState(() => {
+        const saved = savedSessionRef.current;
+        return saved && saved.answers && typeof saved.answers === 'object' ? saved.answers : {};
+    });
+
+    const [timeLeft, setTimeLeft] = useState(() => {
+        const remainingSeconds = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
+        return remainingSeconds;
+    });
 
     // State pelacakan pindah tab / keluar layar
-    const [violationCount, setViolationCount] = useState(0);
+    const [violationCount, setViolationCount] = useState(() => {
+        const saved = savedSessionRef.current;
+        return saved && typeof saved.violationCount === 'number' ? saved.violationCount : 0;
+    });
     const [showViolationModal, setShowViolationModal] = useState(false);
 
     const isSubmittedRef = useRef(false);
     const lastViolationTimeRef = useRef(0);
+
+    const clearSavedSession = useCallback(() => {
+        try {
+            localStorage.removeItem(sessionKey);
+        } catch (err) {
+            // Abaikan error penyimpanan lokal
+        }
+    }, [sessionKey]);
+
+    // Simpan progres ke localStorage agar jika HP reload/keluar sementara, urutan soal, nomor, & jawaban tetap aman
+    useEffect(() => {
+        if (!hasEnoughQuestions || isSubmittedRef.current) return;
+        try {
+            const payload = {
+                questions,
+                answers,
+                currentQuestionIndex,
+                violationCount,
+                prepDone: isExamStarted,
+                endTime: endTimeRef.current,
+            };
+            localStorage.setItem(sessionKey, JSON.stringify(payload));
+        } catch (err) {
+            // Abaikan jika storage penuh
+        }
+    }, [
+        sessionKey,
+        hasEnoughQuestions,
+        questions,
+        answers,
+        currentQuestionIndex,
+        violationCount,
+        isExamStarted,
+    ]);
 
     const calculateScore = useCallback(() => {
         let totalScore = 0;
@@ -94,15 +184,16 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
             }
 
             isSubmittedRef.current = true;
+            clearSavedSession();
             const score = calculateScore();
             onFinish(score, answers, violationCount);
         },
-        [calculateScore, onFinish, answers, questions.length, violationCount]
+        [calculateScore, onFinish, answers, questions.length, violationCount, clearSavedSession]
     );
 
     // --- COUNTDOWN PERSIAPAN 5 DETIK ---
     useEffect(() => {
-        if (questions.length < exam.totalQuestions) return;
+        if (!hasEnoughQuestions) return;
         if (prepCountdown <= 0) return;
 
         const prepTimer = setInterval(() => {
@@ -110,24 +201,22 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
         }, 1000);
 
         return () => clearInterval(prepTimer);
-    }, [prepCountdown, questions.length, exam.totalQuestions]);
+    }, [prepCountdown, hasEnoughQuestions]);
 
-    // --- COUNTDOWN TIMER UJIAN ---
+    // --- COUNTDOWN TIMER UJIAN BERBASIS END-TIME ---
     useEffect(() => {
-        if (!isExamStarted || questions.length < exam.totalQuestions) return;
+        if (!isExamStarted || !hasEnoughQuestions) return;
 
-        const timer = setInterval(() => {
-            setTimeLeft(prevTime => {
-                if (prevTime <= 1) {
-                    clearInterval(timer);
-                    return 0;
-                }
-                return prevTime - 1;
-            });
-        }, 1000);
+        const updateTimer = () => {
+            const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
+            setTimeLeft(remaining);
+        };
+
+        updateTimer();
+        const timer = setInterval(updateTimer, 1000);
 
         return () => clearInterval(timer);
-    }, [isExamStarted, questions.length, exam.totalQuestions]);
+    }, [isExamStarted, hasEnoughQuestions]);
 
     // Auto-submit saat waktu habis
     useEffect(() => {
@@ -138,7 +227,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
 
     // --- DETEKSI PINDAH TAB / KELUAR LAYAR ---
     useEffect(() => {
-        if (!isExamStarted || questions.length < exam.totalQuestions) return;
+        if (!isExamStarted || !hasEnoughQuestions) return;
 
         const triggerViolation = () => {
             if (isSubmittedRef.current) return;
@@ -185,9 +274,9 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
             window.removeEventListener('blur', handleWindowBlur);
             window.removeEventListener('beforeunload', handleBeforeUnload);
         };
-    }, [isExamStarted, questions.length, exam.totalQuestions, handleSubmit]);
+    }, [isExamStarted, hasEnoughQuestions, handleSubmit]);
 
-    if (questions.length < exam.totalQuestions) {
+    if (!hasEnoughQuestions) {
         return (
             <div className="ujian-container">
                 <div className="no-questions-error">
@@ -198,7 +287,14 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                         <strong>{exam.totalQuestions}</strong> soal.
                     </p>
                     <p>Silakan kontak Guru untuk menambah soal.</p>
-                    <button onClick={() => onFinish(0, {}, 0)}>Kembali ke Dashboard</button>
+                    <button
+                        onClick={() => {
+                            clearSavedSession();
+                            onFinish(0, {}, 0);
+                        }}
+                    >
+                        Kembali ke Dashboard
+                    </button>
                 </div>
             </div>
         );
