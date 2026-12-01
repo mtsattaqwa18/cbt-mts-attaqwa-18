@@ -4,7 +4,7 @@ import './Ujian.css';
 const LABELS = ['A', 'B', 'C', 'D'];
 const MAX_WARNINGS = 3; // Maksimal 3x peringatan; pelanggaran ke-4 otomatis selesai
 const FORCE_SUBMIT_VIOLATION_COUNT = MAX_WARNINGS + 1;
-const VIOLATION_DEBOUNCE_MS = 250; // Jeda rapat agar pelanggaran berturut-turut tetap terdeteksi ketat
+const VIOLATION_DEBOUNCE_MS = 1200; // Jeda aman agar klik di dalam halaman tidak memicu pelanggaran ganda
 
 const normalizeOptions = (options) => {
     if (Array.isArray(options)) return options;
@@ -109,7 +109,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
         return remainingSeconds;
     });
 
-    // State pelacakan pindah tab / panel atas / keluar layar (1x-3x peringatan, ke-4 otomatis selesai)
+    // State pelacakan pindah tab / keluar layar (1x-3x peringatan, ke-4 otomatis selesai)
     const [violationCount, setViolationCount] = useState(() => {
         const saved = savedSessionRef.current;
         return saved && typeof saved.violationCount === 'number' ? saved.violationCount : 0;
@@ -118,6 +118,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
 
     const isSubmittedRef = useRef(false);
     const lastViolationTimeRef = useRef(0);
+    const blurTimeoutRef = useRef(null);
 
     const clearSavedSession = useCallback(() => {
         try {
@@ -227,11 +228,11 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
         }
     }, [isExamStarted, timeLeft, handleSubmit, violationCount]);
 
-    // --- DETEKSI KETAT PINDAH TAB / PANEL ATAS / KELUAR LAYAR ---
+    // --- DETEKSI PINDAH TAB / KELUAR LAYAR (TIDAK SENSITIF TERHADAP KLIK BIASA / TOMBOL TEMA) ---
     useEffect(() => {
         if (!isExamStarted || !hasEnoughQuestions) return;
 
-        const triggerViolation = () => {
+        const recordViolation = () => {
             if (isSubmittedRef.current) return;
 
             const now = Date.now();
@@ -251,20 +252,34 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
 
         const handleVisibilityChange = () => {
             if (document.hidden || document.visibilityState === 'hidden') {
-                triggerViolation();
+                if (blurTimeoutRef.current) {
+                    clearTimeout(blurTimeoutRef.current);
+                    blurTimeoutRef.current = null;
+                }
+                recordViolation();
             }
         };
 
         const handleWindowBlur = () => {
-            triggerViolation();
+            if (isSubmittedRef.current) return;
+            if (blurTimeoutRef.current) {
+                clearTimeout(blurTimeoutRef.current);
+            }
+            // Tunggu sesaat untuk memastikan pengguna benar-benar keluar dari window/tab, bukan sekadar klik UI atau scroll
+            blurTimeoutRef.current = setTimeout(() => {
+                const activeEl = document.activeElement;
+                const isInsideDocument = activeEl && document.contains(activeEl) && activeEl !== document.body;
+                if (document.hidden || (!document.hasFocus() && !isInsideDocument)) {
+                    recordViolation();
+                }
+            }, 350);
         };
 
-        const handleDocumentBlur = () => {
-            triggerViolation();
-        };
-
-        const handlePageHide = () => {
-            triggerViolation();
+        const handleWindowFocus = () => {
+            if (blurTimeoutRef.current) {
+                clearTimeout(blurTimeoutRef.current);
+                blurTimeoutRef.current = null;
+            }
         };
 
         const handleBeforeUnload = (event) => {
@@ -276,15 +291,17 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
 
         document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('blur', handleWindowBlur);
-        document.addEventListener('blur', handleDocumentBlur, true);
-        window.addEventListener('pagehide', handlePageHide);
+        window.addEventListener('focus', handleWindowFocus);
         window.addEventListener('beforeunload', handleBeforeUnload);
 
         return () => {
+            if (blurTimeoutRef.current) {
+                clearTimeout(blurTimeoutRef.current);
+                blurTimeoutRef.current = null;
+            }
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('blur', handleWindowBlur);
-            document.removeEventListener('blur', handleDocumentBlur, true);
-            window.removeEventListener('pagehide', handlePageHide);
+            window.removeEventListener('focus', handleWindowFocus);
             window.removeEventListener('beforeunload', handleBeforeUnload);
         };
     }, [isExamStarted, hasEnoughQuestions, handleSubmit]);
@@ -329,9 +346,9 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                 <p style={{ fontWeight: 600, fontSize: '1.05rem', marginTop: '20px' }}>
                     Asesmen akan dimulai dalam {prepCountdown} detik...
                 </p>
-                <p style={{ color: '#ef4444', fontSize: '0.9rem', maxWidth: '500px', margin: '8px auto 0' }}>
+                <p style={{ color: '#ef4444', fontSize: '0.9rem', maxWidth: '480px', margin: '8px auto 0' }}>
                     <i className="fas fa-exclamation-triangle" style={{ marginRight: '6px' }}></i>
-                    Perhatian: Dilarang berpindah tab, menarik panel notifikasi/pengaturan, atau keluar dari layar browser selama asesmen berlangsung (Maksimal {MAX_WARNINGS}x peringatan; pelanggaran ke-{FORCE_SUBMIT_VIOLATION_COUNT} otomatis selesai).
+                    Perhatian: Dilarang berpindah tab atau keluar dari layar browser selama asesmen berlangsung (Maksimal {MAX_WARNINGS}x peringatan; pelanggaran ke-{FORCE_SUBMIT_VIOLATION_COUNT} otomatis selesai).
                 </p>
             </div>
         );
@@ -369,7 +386,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
 
     return (
         <div className="ujian-container">
-            {/* MODAL PERINGATAN PINDAH TAB / PANEL ATAS / KELUAR LAYAR */}
+            {/* MODAL PERINGATAN PINDAH TAB / KELUAR LAYAR */}
             {showViolationModal && (
                 <div className="violation-overlay">
                     <div className="violation-modal">
@@ -378,7 +395,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                         </div>
                         <h3>Peringatan Pelanggaran Layar!</h3>
                         <p>
-                            Sistem mendeteksi Anda berpindah tab, membuka panel atas, atau keluar dari halaman asesmen.
+                            Sistem mendeteksi Anda berpindah tab atau keluar dari halaman asesmen.
                         </p>
                         <div className="violation-counter-box">
                             Peringatan ke-<strong>{violationCount}</strong> dari <strong>{MAX_WARNINGS}</strong>

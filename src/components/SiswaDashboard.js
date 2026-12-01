@@ -1,6 +1,8 @@
 // src/components/SiswaDashboard.js
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import './SiswaDashboard.css';
+
+const THEME_STORAGE_KEY = 'cbt_siswa_theme_mode';
 
 function SiswaDashboard({
     user,
@@ -16,6 +18,23 @@ function SiswaDashboard({
     const [tokenModalExam, setTokenModalExam] = useState(null);
     const [tokenInput, setTokenInput] = useState('');
     const [tokenError, setTokenError] = useState('');
+
+    // Mode terang/gelap khusus dashboard siswa (diletakkan di pojok kanan bawah agar tidak mengganggu area soal & tombol navigasi ujian)
+    const [isDarkMode, setIsDarkMode] = useState(() => {
+        try {
+            return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
+        } catch (err) {
+            return false;
+        }
+    });
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(THEME_STORAGE_KEY, isDarkMode ? 'dark' : 'light');
+        } catch (err) {
+            // Abaikan error penyimpanan lokal
+        }
+    }, [isDarkMode]);
 
     // Mengambil daftar ujian dari prop availableExams (App.js) atau cadangan examsList
     const sourceExams = Array.isArray(availableExams) && availableExams.length > 0
@@ -78,9 +97,27 @@ function SiswaDashboard({
         onStartExam(examToLaunch);
     };
 
+    const wrapperThemeStyle = isDarkMode
+        ? {
+              backgroundColor: '#0f172a',
+              color: '#f1f5f9',
+          }
+        : undefined;
+
+    const cardThemeStyle = isDarkMode
+        ? {
+              backgroundColor: '#1e293b',
+              color: '#f1f5f9',
+              borderColor: 'rgba(148, 163, 184, 0.25)',
+          }
+        : undefined;
+
     return (
-        <div className="siswa-page-wrapper">
-            <div className="siswa-dashboard">
+        <div
+            className={`siswa-page-wrapper ${isDarkMode ? 'siswa-dark-mode' : 'siswa-light-mode'}`}
+            style={wrapperThemeStyle}
+        >
+            <div className="siswa-dashboard" style={cardThemeStyle}>
                 {/* HEADER */}
                 <header className="dashboard-header">
                     <div>
@@ -145,7 +182,7 @@ function SiswaDashboard({
                         </div>
 
                         <div className="siswa-rules-grid">
-                            <div className="siswa-rule-card">
+                            <div className="siswa-rule-card" style={cardThemeStyle}>
                                 <h3>
                                     <i className="fas fa-info-circle" style={{ marginRight: '8px' }}></i>
                                     Informasi Umum
@@ -163,7 +200,7 @@ function SiswaDashboard({
                                 </ul>
                             </div>
 
-                            <div className="siswa-rule-card">
+                            <div className="siswa-rule-card" style={cardThemeStyle}>
                                 <h3>
                                     <i className="fas fa-exclamation-triangle" style={{ marginRight: '8px' }}></i>
                                     Petunjuk Pengerjaan
@@ -206,7 +243,7 @@ function SiswaDashboard({
                                 {activeStudentExams.map(exam => {
                                     const completed = isExamCompleted(exam.id);
                                     return (
-                                        <div key={exam.id} className="exam-card">
+                                        <div key={exam.id} className="exam-card" style={cardThemeStyle}>
                                             <div>
                                                 <span className="exam-subject-tag">{exam.subject}</span>
                                                 <h4>{exam.name}</h4>
@@ -314,6 +351,37 @@ function SiswaDashboard({
                     </div>
                 )}
             </div>
+
+            {/* TOMBOL MODE TERANG / GELAP DI POJOK KANAN BAWAH (AMAN & TIDAK MENGGANGGU AREA SOAL/JAWABAN) */}
+            <button
+                type="button"
+                aria-label="Toggle Mode Terang atau Gelap"
+                onClick={() => setIsDarkMode(prev => !prev)}
+                style={{
+                    position: 'fixed',
+                    right: '16px',
+                    bottom: '16px',
+                    zIndex: 900,
+                    padding: '9px 14px',
+                    borderRadius: '999px',
+                    border: isDarkMode
+                        ? '1px solid rgba(148, 163, 184, 0.45)'
+                        : '1px solid rgba(15, 23, 42, 0.16)',
+                    backgroundColor: isDarkMode ? '#1e293b' : '#ffffff',
+                    color: isDarkMode ? '#f8fafc' : '#0f172a',
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    boxShadow: '0 6px 18px rgba(15, 23, 42, 0.16)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    opacity: 0.92,
+                }}
+            >
+                <i className={isDarkMode ? 'fas fa-sun' : 'fas fa-moon'}></i>
+                <span>{isDarkMode ? 'Mode Terang' : 'Mode Gelap'}</span>
+            </button>
 
             {/* MODAL INPUT TOKEN SEBELUM MULAI UJIAN */}
             {tokenModalExam && (
