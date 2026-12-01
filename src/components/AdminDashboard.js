@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import { SUBJECT_GROUPS, ALL_SUBJECTS, GRADES } from '../constants/subjects';
+import { generateExamToken, normalizeToken } from '../utils/tokenUtils';
 import './AdminDashboard.css';
 
 // Generator Username Unik Siswa (Contoh: della.7482)
@@ -58,6 +59,9 @@ const generateUniquePassword = (length = 6) => {
     return result;
 };
 
+const getEffectiveExamToken = (exam) =>
+    normalizeToken(exam?.examToken || exam?.token || '');
+
 function AdminDashboard({
     user,
     onLogout,
@@ -69,6 +73,11 @@ function AdminDashboard({
     subjectAssignments = [],
     onUpdateAssignments,
     examsList = [],
+    onUpdateExams,
+    onAddExam,
+    onToggleExamStatus,
+    onDeleteExam,
+    onResetExamToken,
     completedExams = [],
     onRestoreBackup,
 }) {
@@ -76,6 +85,22 @@ function AdminDashboard({
     const [gradeFilter, setGradeFilter] = useState('all');
     const [searchQuery, setSearchQuery] = useState('');
     const [teacherSearchQuery, setTeacherSearchQuery] = useState('');
+
+    // Form buat jadwal asesmen baru di Dashboard Admin
+    const [examForm, setExamForm] = useState({
+        name: '',
+        subject: ALL_SUBJECTS[0],
+        grade: 7,
+        totalQuestions: 10,
+        timeLimitMinutes: 30,
+        kkm: 75,
+        shuffleQuestions: true,
+        shuffleOptions: true,
+        requireToken: false,
+        examToken: '',
+    });
+    const [examFilterGrade, setExamFilterGrade] = useState('all');
+    const [examSearchQuery, setExamSearchQuery] = useState('');
 
     // Form tambah siswa baru
     const [newStudentForm, setNewStudentForm] = useState({
@@ -115,6 +140,18 @@ function AdminDashboard({
         t.username.toLowerCase().includes(teacherSearchQuery.toLowerCase())
     );
 
+    const filteredExams = examsList.filter(ex => {
+        const matchesGrade = examFilterGrade === 'all' || Number(ex.grade) === Number(examFilterGrade);
+        const tokenText = getEffectiveExamToken(ex).toLowerCase();
+        const q = examSearchQuery.trim().toLowerCase();
+        const matchesSearch =
+            !q ||
+            String(ex.name || '').toLowerCase().includes(q) ||
+            String(ex.subject || '').toLowerCase().includes(q) ||
+            tokenText.includes(q);
+        return matchesGrade && matchesSearch;
+    });
+
     const renderSubjectOptions = () =>
         SUBJECT_GROUPS.map(grp => (
             <optgroup key={grp.group} label={grp.group}>
@@ -125,6 +162,160 @@ function AdminDashboard({
                 ))}
             </optgroup>
         ));
+
+    // --- KELOLA JADWAL ASESMEN & TOKEN ---
+    const commitExamsUpdate = (updatedExams, message) => {
+        if (typeof onUpdateExams === 'function') {
+            onUpdateExams(updatedExams);
+            if (message) showToast(message, 'success');
+        } else {
+            showToast('Hubungkan prop onUpdateExams di App.js agar perubahan jadwal & token tersimpan.', 'warning');
+        }
+    };
+
+    const handleToggleFormRequireToken = (checked) => {
+        setExamForm(prev => ({
+            ...prev,
+            requireToken: checked,
+            examToken: checked ? (normalizeToken(prev.examToken) || generateExamToken(6)) : '',
+        }));
+    };
+
+    const handleCreateExamFromAdmin = (e) => {
+        e.preventDefault();
+        if (!examForm.name.trim()) {
+            showToast('Nama asesmen / jadwal ujian wajib diisi.', 'warning');
+            return;
+        }
+
+        const availableCount = bankSoal.filter(
+            q => q.subject === examForm.subject && Number(q.grade) === Number(examForm.grade)
+        ).length;
+
+        if (availableCount < Number(examForm.totalQuestions)) {
+            showToast(
+                `Bank Soal ${examForm.subject} Kelas ${examForm.grade} baru memiliki ${availableCount} soal (dibutuhkan ${examForm.totalQuestions} soal).`,
+                'warning'
+            );
+        }
+
+        const finalToken = examForm.requireToken
+            ? (normalizeToken(examForm.examToken) || generateExamToken(6))
+            : null;
+
+        if (typeof onAddExam === 'function') {
+            onAddExam({
+                name: examForm.name.trim(),
+                subject: examForm.subject,
+                grade: Number(examForm.grade),
+                totalQuestions: Number(examForm.totalQuestions),
+                timeLimit: Number(examForm.timeLimitMinutes) * 60,
+                kkm: Math.max(70, Number(examForm.kkm) || 75),
+                shuffleQuestions: Boolean(examForm.shuffleQuestions),
+                shuffleOptions: Boolean(examForm.shuffleOptions),
+                requireToken: Boolean(examForm.requireToken),
+                examToken: finalToken,
+                token: finalToken,
+            });
+        } else if (typeof onUpdateExams === 'function') {
+            const created = {
+                id: Date.now(),
+                name: examForm.name.trim(),
+                subject: examForm.subject,
+                grade: Number(examForm.grade),
+                totalQuestions: Number(examForm.totalQuestions),
+                timeLimit: Number(examForm.timeLimitMinutes) * 60,
+                kkm: Math.max(70, Number(examForm.kkm) || 75),
+                shuffleQuestions: Boolean(examForm.shuffleQuestions),
+                shuffleOptions: Boolean(examForm.shuffleOptions),
+                requireToken: Boolean(examForm.requireToken),
+                examToken: finalToken,
+                token: finalToken,
+                isActive: true,
+            };
+            commitExamsUpdate([...examsList, created], `Jadwal "${created.name}" berhasil dibuat.`);
+        }
+
+        setExamForm(prev => ({
+            ...prev,
+            name: '',
+            examToken: prev.requireToken ? generateExamToken(6) : '',
+        }));
+    };
+
+    const handleCopyToken = (tokenValue) => {
+        const clean = normalizeToken(tokenValue);
+        if (!clean) {
+            showToast('Belum ada kode token pada jadwal ini.', 'warning');
+            return;
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard
+                .writeText(clean)
+                .then(() => showToast(`Token ${clean} disalin ke clipboard.`, 'info'))
+                .catch(() => showToast(`Token aktif: ${clean}`, 'info'));
+        } else {
+            showToast(`Token aktif: ${clean}`, 'info');
+        }
+    };
+
+    const handleRegenerateExamToken = (examId) => {
+        if (typeof onResetExamToken === 'function') {
+            onResetExamToken(examId);
+            return;
+        }
+        const nextToken = generateExamToken(6);
+        const updated = examsList.map(ex =>
+            ex.id === examId
+                ? { ...ex, token: nextToken, examToken: nextToken, requireToken: true }
+                : ex
+        );
+        commitExamsUpdate(updated, `Token sesi diperbarui: ${nextToken}`);
+    };
+
+    const handleManualExamTokenChange = (examId, rawValue) => {
+        const formatted = normalizeToken(rawValue);
+        const updated = examsList.map(ex =>
+            ex.id === examId ? { ...ex, token: formatted, examToken: formatted } : ex
+        );
+        commitExamsUpdate(updated);
+    };
+
+    const handleToggleExamRequireToken = (examId) => {
+        const updated = examsList.map(ex => {
+            if (ex.id !== examId) return ex;
+            const nextRequire = !(ex.requireToken ?? false);
+            const currentToken = getEffectiveExamToken(ex);
+            const nextToken = nextRequire ? (currentToken || generateExamToken(6)) : (currentToken || null);
+            return { ...ex, requireToken: nextRequire, token: nextToken, examToken: nextToken };
+        });
+        commitExamsUpdate(updated, 'Pengaturan kewajiban token jadwal diperbarui.');
+    };
+
+    const handleToggleActiveStatus = (examId) => {
+        if (typeof onToggleExamStatus === 'function') {
+            onToggleExamStatus(examId);
+            return;
+        }
+        const updated = examsList.map(ex =>
+            ex.id === examId ? { ...ex, isActive: !(ex.isActive !== false) } : ex
+        );
+        commitExamsUpdate(updated, 'Status jadwal asesmen diperbarui.');
+    };
+
+    const handleDeleteExamItem = (exam) => {
+        const confirmed = window.confirm(
+            `Hapus jadwal asesmen "${exam.name}" beserta seluruh hasil pengerjaan siswa?`
+        );
+        if (!confirmed) return;
+
+        if (typeof onDeleteExam === 'function') {
+            onDeleteExam(exam.id);
+            return;
+        }
+        const updated = examsList.filter(ex => ex.id !== exam.id);
+        commitExamsUpdate(updated, `Jadwal "${exam.name}" dihapus.`);
+    };
 
     // --- BACKUP & RESTORE JSON ---
     const handleExportJsonBackup = () => {
@@ -302,7 +493,7 @@ function AdminDashboard({
         const rows = [
             ['No', 'Nama Lengkap & Gelar Guru', 'Username (Kosongkan = Otomatis Unik)', 'Password (Kosongkan = Otomatis Unik)'],
             [1, 'Ridhan Fauzi, S.Th.I', '', ''],
-            [2, 'Ahmad Syafi\'i, S.Pd', '', ''],
+            [2, "Ahmad Syafi'i, S.Pd", '', ''],
         ];
         const ws = XLSX.utils.aoa_to_sheet(rows);
         ws['!cols'] = [{ wch: 5 }, { wch: 32 }, { wch: 38 }, { wch: 38 }];
@@ -312,7 +503,7 @@ function AdminDashboard({
         showToast('Template Excel Guru berhasil diunduh!', 'info');
     };
 
-    // --- UPLOAD EXCEL GURU (OTOMATIS GENERATE USERNAME & PASSWORD UNIK) ---
+    // --- UPLOAD EXCEL GURU ---
     const handleUploadTeachersExcel = (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -465,7 +656,7 @@ function AdminDashboard({
         showToast(`Berhasil membuat username & password unik untuk ${studentsList.length} siswa!`, 'success');
     };
 
-    // --- EXPORT KARTU LOGIN SISWA KE EXCEL (TERPISAH PER SHEET KELAS) ---
+    // --- EXPORT KARTU LOGIN SISWA KE EXCEL ---
     const handleExportStudentCredentials = () => {
         if (studentsList.length === 0) {
             showToast('Tidak ada data siswa untuk diekspor.', 'warning');
@@ -526,7 +717,7 @@ function AdminDashboard({
         showToast('Template Excel Siswa berhasil diunduh!', 'info');
     };
 
-    // --- UPLOAD EXCEL SISWA (OTOMATIS GENERATE USERNAME & PASSWORD UNIK) ---
+    // --- UPLOAD EXCEL SISWA ---
     const handleUploadStudentsExcel = (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -631,7 +822,7 @@ function AdminDashboard({
                     <div>
                         <h2>Dashboard Administrator</h2>
                         <p className="header-subtitle">
-                            Manajemen Akun Siswa, Guru &amp; Pengampu Mata Pelajaran
+                            Manajemen Akun Siswa, Guru, Pengampu Mapel &amp; Jadwal Asesmen
                         </p>
                     </div>
                     <div className="user-info">
@@ -683,9 +874,11 @@ function AdminDashboard({
                         <small className="stat-sub">{subjectAssignments.length} Penugasan Mapel</small>
                     </div>
                     <div className="admin-stat-card">
-                        <span className="stat-label">Mata Pelajaran</span>
-                        <strong className="stat-value">{ALL_SUBJECTS.length}</strong>
-                        <small className="stat-sub">4 Kelompok Mapel</small>
+                        <span className="stat-label">Jadwal Asesmen</span>
+                        <strong className="stat-value">{examsList.length}</strong>
+                        <small className="stat-sub">
+                            Aktif: {examsList.filter(ex => ex.isActive !== false).length}
+                        </small>
                     </div>
                     <div className="admin-stat-card">
                         <span className="stat-label">Total Bank Soal</span>
@@ -713,6 +906,18 @@ function AdminDashboard({
                         onClick={() => setActiveTab('assignments')}
                     >
                         Penugasan Mapel ({subjectAssignments.length})
+                    </button>
+                    <button
+                        className={activeTab === 'exams' ? 'active' : ''}
+                        onClick={() => setActiveTab('exams')}
+                    >
+                        Manajemen Ujian ({examsList.length})
+                    </button>
+                    <button
+                        className={activeTab === 'tokens' ? 'active' : ''}
+                        onClick={() => setActiveTab('tokens')}
+                    >
+                        Token Ujian ({examsList.length})
                     </button>
                 </div>
 
@@ -900,7 +1105,7 @@ function AdminDashboard({
                         </div>
                     )}
 
-                    {/* === TAB 2: DATA GURU (IMPORT MASSAL + GENERATOR UNIK + EXPORT) === */}
+                    {/* === TAB 2: DATA GURU === */}
                     {activeTab === 'teachers' && (
                         <div>
                             <div className="admin-toolbar">
@@ -996,7 +1201,6 @@ function AdminDashboard({
                                 </form>
                             </div>
 
-                            {/* PENCARIAN GURU */}
                             <div className="admin-filter-bar">
                                 <input
                                     type="text"
@@ -1151,6 +1355,383 @@ function AdminDashboard({
                             </div>
                             {subjectAssignments.length === 0 && (
                                 <p className="empty-state-msg">Belum ada penugasan mata pelajaran.</p>
+                            )}
+                        </div>
+                    )}
+
+                    {/* === TAB 4: MANAJEMEN UJIAN (BUAT JADWAL & PANTAU TOKEN) === */}
+                    {activeTab === 'exams' && (
+                        <div>
+                            <div className="admin-card-box">
+                                <h4>Buat Jadwal Asesmen Baru</h4>
+                                <form onSubmit={handleCreateExamFromAdmin}>
+                                    <div className="form-grid-3">
+                                        <div className="form-field">
+                                            <label>Nama Asesmen / Ujian</label>
+                                            <input
+                                                type="text"
+                                                placeholder="Contoh: Asesmen Sumatif Akhir Semester"
+                                                value={examForm.name}
+                                                onChange={(e) => setExamForm({ ...examForm, name: e.target.value })}
+                                                required
+                                            />
+                                        </div>
+
+                                        <div className="form-field">
+                                            <label>Mata Pelajaran</label>
+                                            <select
+                                                value={examForm.subject}
+                                                onChange={(e) => setExamForm({ ...examForm, subject: e.target.value })}
+                                            >
+                                                {renderSubjectOptions()}
+                                            </select>
+                                        </div>
+
+                                        <div className="form-field">
+                                            <label>Kelas</label>
+                                            <select
+                                                value={examForm.grade}
+                                                onChange={(e) =>
+                                                    setExamForm({ ...examForm, grade: parseInt(e.target.value, 10) })
+                                                }
+                                            >
+                                                {GRADES.map(g => (
+                                                    <option key={g} value={g}>Kelas {g}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <div className="form-grid-3" style={{ marginTop: '12px' }}>
+                                        <div className="form-field">
+                                            <label>Jumlah Soal Tampil</label>
+                                            <input
+                                                type="number"
+                                                min="1"
+                                                max="100"
+                                                value={examForm.totalQuestions}
+                                                onChange={(e) => setExamForm({ ...examForm, totalQuestions: e.target.value })}
+                                                required
+                                            />
+                                        </div>
+
+                                        <div className="form-field">
+                                            <label>Durasi (Menit)</label>
+                                            <input
+                                                type="number"
+                                                min="1"
+                                                max="240"
+                                                value={examForm.timeLimitMinutes}
+                                                onChange={(e) => setExamForm({ ...examForm, timeLimitMinutes: e.target.value })}
+                                                required
+                                            />
+                                        </div>
+
+                                        <div className="form-field">
+                                            <label>Nilai KKM (Min. 70)</label>
+                                            <input
+                                                type="number"
+                                                min="70"
+                                                max="100"
+                                                value={examForm.kkm}
+                                                onChange={(e) => setExamForm({ ...examForm, kkm: e.target.value })}
+                                                required
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div
+                                        style={{
+                                            display: 'flex',
+                                            flexWrap: 'wrap',
+                                            gap: '18px',
+                                            marginTop: '14px',
+                                            alignItems: 'center',
+                                        }}
+                                    >
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={examForm.shuffleQuestions}
+                                                onChange={(e) =>
+                                                    setExamForm({ ...examForm, shuffleQuestions: e.target.checked })
+                                                }
+                                            />
+                                            <span>Acak Urutan Soal</span>
+                                        </label>
+
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={examForm.shuffleOptions}
+                                                onChange={(e) =>
+                                                    setExamForm({ ...examForm, shuffleOptions: e.target.checked })
+                                                }
+                                            />
+                                            <span>Acak Pilihan Jawaban</span>
+                                        </label>
+
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={examForm.requireToken}
+                                                onChange={(e) => handleToggleFormRequireToken(e.target.checked)}
+                                            />
+                                            <span>Wajibkan Token Ujian</span>
+                                        </label>
+
+                                        {examForm.requireToken && (
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                <input
+                                                    type="text"
+                                                    maxLength={12}
+                                                    value={examForm.examToken}
+                                                    onChange={(e) =>
+                                                        setExamForm({
+                                                            ...examForm,
+                                                            examToken: normalizeToken(e.target.value),
+                                                        })
+                                                    }
+                                                    placeholder="TOKEN"
+                                                    style={{
+                                                        width: '130px',
+                                                        textAlign: 'center',
+                                                        fontWeight: 700,
+                                                        letterSpacing: '0.16em',
+                                                        textTransform: 'uppercase',
+                                                    }}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="admin-btn btn-secondary"
+                                                    style={{ padding: '7px 12px', fontSize: '0.82rem' }}
+                                                    onClick={() =>
+                                                        setExamForm(prev => ({
+                                                            ...prev,
+                                                            examToken: generateExamToken(6),
+                                                        }))
+                                                    }
+                                                >
+                                                    Generate Token
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    <div className="form-actions-row">
+                                        <button type="submit" className="admin-btn btn-primary">
+                                            + Terbitkan Jadwal Asesmen
+                                        </button>
+                                    </div>
+                                </form>
+                            </div>
+
+                            <div className="admin-filter-bar">
+                                <select
+                                    value={examFilterGrade}
+                                    onChange={(e) => setExamFilterGrade(e.target.value)}
+                                >
+                                    <option value="all">Semua Kelas ({examsList.length})</option>
+                                    {GRADES.map(g => (
+                                        <option key={g} value={g}>Kelas {g}</option>
+                                    ))}
+                                </select>
+
+                                <input
+                                    type="text"
+                                    placeholder="Cari nama ujian, mapel, atau kode token..."
+                                    value={examSearchQuery}
+                                    onChange={(e) => setExamSearchQuery(e.target.value)}
+                                />
+                            </div>
+
+                            <div className="table-responsive">
+                                <table className="admin-data-table">
+                                    <thead>
+                                        <tr>
+                                            <th style={{ width: '50px' }}>No.</th>
+                                            <th>Asesmen &amp; Mapel</th>
+                                            <th style={{ width: '95px' }}>Kelas</th>
+                                            <th style={{ width: '135px' }}>Soal / Durasi</th>
+                                            <th style={{ width: '175px' }}>Pemantauan Token</th>
+                                            <th style={{ width: '100px' }}>Status</th>
+                                            <th style={{ width: '215px' }}>Aksi</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {filteredExams.map((exam, idx) => {
+                                            const tokenCode = getEffectiveExamToken(exam);
+                                            const isTokenRequired = Boolean(exam.requireToken);
+                                            const isActive = exam.isActive !== false;
+                                            const soalTersedia = bankSoal.filter(
+                                                q => q.subject === exam.subject && Number(q.grade) === Number(exam.grade)
+                                            ).length;
+
+                                            return (
+                                                <tr key={exam.id}>
+                                                    <td>{idx + 1}</td>
+                                                    <td>
+                                                        <strong>{exam.name}</strong>
+                                                        <div style={{ fontSize: '0.82rem', opacity: 0.8 }}>{exam.subject}</div>
+                                                    </td>
+                                                    <td>
+                                                        <span className="grade-badge">Kelas {exam.grade}</span>
+                                                    </td>
+                                                    <td>
+                                                        <div>
+                                                            {exam.totalQuestions} Soal <small>(Bank: {soalTersedia})</small>
+                                                        </div>
+                                                        <small>{Math.round((Number(exam.timeLimit) || 0) / 60)} Menit</small>
+                                                    </td>
+                                                    <td>
+                                                        {tokenCode ? (
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                                <code className="cred-code">{tokenCode}</code>
+                                                                <button
+                                                                    type="button"
+                                                                    className="admin-btn btn-secondary"
+                                                                    style={{ padding: '4px 8px', fontSize: '0.75rem' }}
+                                                                    onClick={() => handleCopyToken(tokenCode)}
+                                                                >
+                                                                    Salin
+                                                                </button>
+                                                            </div>
+                                                        ) : (
+                                                            <span style={{ fontSize: '0.82rem', opacity: 0.75 }}>
+                                                                {isTokenRequired ? 'Belum ada token' : 'Tanpa Token'}
+                                                            </span>
+                                                        )}
+                                                        <div style={{ fontSize: '0.75rem', marginTop: '3px', opacity: 0.8 }}>
+                                                            Mode: {isTokenRequired ? 'Wajib Token' : 'Opsional / Bebas'}
+                                                        </div>
+                                                    </td>
+                                                    <td>
+                                                        <strong>{isActive ? 'Aktif' : 'Non-aktif'}</strong>
+                                                    </td>
+                                                    <td>
+                                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                                            <button
+                                                                type="button"
+                                                                className="admin-btn btn-secondary"
+                                                                style={{ padding: '6px 9px', fontSize: '0.78rem' }}
+                                                                onClick={() => handleRegenerateExamToken(exam.id)}
+                                                            >
+                                                                Reset Token
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="admin-btn btn-info"
+                                                                style={{ padding: '6px 9px', fontSize: '0.78rem' }}
+                                                                onClick={() => handleToggleActiveStatus(exam.id)}
+                                                            >
+                                                                {isActive ? 'Non-aktifkan' : 'Aktifkan'}
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="delete-btn"
+                                                                onClick={() => handleDeleteExamItem(exam)}
+                                                            >
+                                                                Hapus
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                            {filteredExams.length === 0 && (
+                                <p className="empty-state-msg">Belum ada jadwal asesmen yang sesuai dengan filter.</p>
+                            )}
+                        </div>
+                    )}
+
+                    {/* === TAB 5: TOKEN UJIAN === */}
+                    {activeTab === 'tokens' && (
+                        <div>
+                            <div className="admin-card-box">
+                                <h4>Pengaturan Token Sesi Ujian</h4>
+                                <p className="header-subtitle" style={{ marginBottom: 0 }}>
+                                    Atur token otomatis atau manual per jadwal asesmen.
+                                </p>
+                            </div>
+
+                            <div className="table-responsive" style={{ marginTop: '18px' }}>
+                                <table className="admin-data-table">
+                                    <thead>
+                                        <tr>
+                                            <th style={{ width: '55px' }}>No.</th>
+                                            <th>Nama Asesmen &amp; Mapel</th>
+                                            <th style={{ width: '100px' }}>Kelas</th>
+                                            <th style={{ width: '130px' }}>Wajib Token</th>
+                                            <th style={{ width: '210px', textAlign: 'center' }}>Token Sesi</th>
+                                            <th style={{ width: '220px' }}>Aksi Token</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {examsList.map((exam, idx) => {
+                                            const isRequired = Boolean(exam.requireToken);
+                                            const currentToken = getEffectiveExamToken(exam);
+                                            return (
+                                                <tr key={exam.id}>
+                                                    <td>{idx + 1}</td>
+                                                    <td>
+                                                        <strong>{exam.name}</strong>
+                                                        <div style={{ fontSize: '0.82rem', opacity: 0.8 }}>{exam.subject}</div>
+                                                    </td>
+                                                    <td>
+                                                        <span className="grade-badge">Kelas {exam.grade}</span>
+                                                    </td>
+                                                    <td>
+                                                        <strong>{isRequired ? 'Wajib (Aktif)' : 'Tidak Wajib'}</strong>
+                                                    </td>
+                                                    <td style={{ textAlign: 'center' }}>
+                                                        <input
+                                                            type="text"
+                                                            value={currentToken}
+                                                            onChange={(e) => handleManualExamTokenChange(exam.id, e.target.value)}
+                                                            placeholder="TOKEN"
+                                                            maxLength={12}
+                                                            style={{
+                                                                width: '100%',
+                                                                maxWidth: '175px',
+                                                                textAlign: 'center',
+                                                                fontWeight: 700,
+                                                                letterSpacing: '0.18em',
+                                                                textTransform: 'uppercase',
+                                                                margin: '0 auto',
+                                                            }}
+                                                        />
+                                                    </td>
+                                                    <td>
+                                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                                            <button
+                                                                type="button"
+                                                                className="admin-btn btn-secondary"
+                                                                style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+                                                                onClick={() => handleRegenerateExamToken(exam.id)}
+                                                            >
+                                                                Acak Ulang
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="admin-btn btn-info"
+                                                                style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+                                                                onClick={() => handleToggleExamRequireToken(exam.id)}
+                                                            >
+                                                                {isRequired ? 'Nonaktifkan' : 'Aktifkan'}
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                            {examsList.length === 0 && (
+                                <p className="empty-state-msg">Belum ada jadwal ujian yang tersedia.</p>
                             )}
                         </div>
                     )}
