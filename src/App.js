@@ -163,6 +163,60 @@ const normalizeExamsList = (list) => {
     });
 };
 
+const normalizeCompletedItem = (item) => {
+    if (!item || typeof item !== 'object') return null;
+    const rawAnswers = item.answers && typeof item.answers === 'object' ? item.answers : {};
+    const safeAnswers = {};
+    Object.entries(rawAnswers).forEach(([qId, val]) => {
+        const cleanKey = String(Math.floor(Number(qId)) || qId).replace(/[.#$/[\]]/g, '_');
+        safeAnswers[cleanKey] = val;
+    });
+
+    const parsedScore = Number(item.score);
+    const parsedViolations = Number(item.violationCount);
+
+    return {
+        ...item,
+        examId: item.examId,
+        name: item.name || 'Asesmen',
+        studentName: String(item.studentName || '').trim(),
+        subject: migrateSubjectName(item.subject || ''),
+        grade: Number(item.grade) || 0,
+        score: Number.isFinite(parsedScore) ? parsedScore : 0,
+        violationCount: Number.isFinite(parsedViolations) ? parsedViolations : 0,
+        date: item.date || new Date().toLocaleString('id-ID'),
+        answers: safeAnswers,
+    };
+};
+
+const mergeCompletedExams = (existingList, incomingList) => {
+    const map = new Map();
+    const putItem = (raw) => {
+        const item = normalizeCompletedItem(raw);
+        if (!item || !item.studentName) return;
+        const key = `${String(item.examId)}__${item.studentName.toLowerCase()}`;
+        const prev = map.get(key);
+        if (!prev) {
+            map.set(key, item);
+        } else {
+            // Pertahankan entri yang memiliki skor/jawaban paling lengkap atau yang terbaru
+            const prevHasAnswers = Object.keys(prev.answers || {}).length > 0;
+            const nextHasAnswers = Object.keys(item.answers || {}).length > 0;
+            if (!prevHasAnswers && nextHasAnswers) {
+                map.set(key, item);
+            } else if (prev.score === 0 && item.score > 0) {
+                map.set(key, item);
+            } else {
+                map.set(key, { ...prev, ...item });
+            }
+        }
+    };
+
+    (Array.isArray(existingList) ? existingList : []).forEach(putItem);
+    (Array.isArray(incomingList) ? incomingList : []).forEach(putItem);
+    return Array.from(map.values());
+};
+
 function App() {
     const [currentUser, setCurrentUser] = useState(() => loadLocalSession(LOCAL_STORAGE_KEY_USER, null));
     const [theme, setTheme] = useState(() => localStorage.getItem(LOCAL_STORAGE_KEY_THEME) || 'light');
@@ -186,10 +240,27 @@ function App() {
     });
     const toastTimerRef = useRef(null);
 
+    // Ref untuk menjaga data terbaru agar tidak tertimpa event listener lama atau stale closure
+    const completedExamsRef = useRef(completedExams);
+    useEffect(() => {
+        completedExamsRef.current = completedExams;
+    }, [completedExams]);
+
+    const currentUserRef = useRef(currentUser);
+    useEffect(() => {
+        currentUserRef.current = currentUser;
+    }, [currentUser]);
+
+    const activeExamRef = useRef(activeExam);
+    useEffect(() => {
+        activeExamRef.current = activeExam;
+    }, [activeExam]);
+
     // --- HELPER TULIS KE FIREBASE ---
     const syncToFirebase = useCallback((path, data) => {
-        set(ref(db, `cbt_data/${path}`), data).catch(err => {
+        return set(ref(db, `cbt_data/${path}`), data).catch(err => {
             console.error(`Gagal menyimpan ${path} ke Firebase:`, err);
+            throw err;
         });
     }, []);
 
@@ -250,9 +321,11 @@ function App() {
 
                         setAllUsers(loadedUsers);
                         setExamsList(normalizeExamsList(loadedExams));
-                        setCompletedExams(loadedCompleted.filter(Boolean));
                         setBankSoal(normalizeBankSoal(loadedSoal));
                         setSubjectAssignments(loadedAssignments);
+
+                        // Gabungkan data Firebase dengan state lokal saat ini agar nilai siswa yang baru saja di-submit tidak hilang jika ada delay/re-render
+                        setCompletedExams(prev => mergeCompletedExams(prev, loadedCompleted));
                     }
 
                     setIsDbLoading(false);
@@ -261,7 +334,7 @@ function App() {
                     console.error('Firebase connection error:', error);
                     setAllUsers(mockUsers);
                     setExamsList(initialExamsList);
-                    setCompletedExams(initialCompletedExams);
+                    setCompletedExams(prev => (prev.length > 0 ? prev : initialCompletedExams));
                     setBankSoal(initialBankSoal);
                     setSubjectAssignments(initialAssignments);
                     setIsDbLoading(false);
@@ -273,7 +346,7 @@ function App() {
             console.error('Firebase init error:', err);
             setAllUsers(mockUsers);
             setExamsList(initialExamsList);
-            setCompletedExams(initialCompletedExams);
+            setCompletedExams(prev => (prev.length > 0 ? prev : initialCompletedExams));
             setBankSoal(initialBankSoal);
             setSubjectAssignments(initialAssignments);
             setIsDbLoading(false);
@@ -377,6 +450,7 @@ function App() {
 
         set(ref(db, 'cbt_data'), fullData)
             .then(() => {
+                setCompletedExams(restoredCompleted.map(normalizeCompletedItem).filter(Boolean));
                 showToast('Seluruh data berhasil dipulihkan ke Firebase!', 'success');
             })
             .catch(() => {
@@ -450,7 +524,7 @@ function App() {
     const handleDeleteExam = (examIdToDelete) => {
         const examName = examsList.find(e => e.id === examIdToDelete)?.name || 'Ujian';
         const updatedExams = examsList.filter(exam => exam.id !== examIdToDelete);
-        const updatedCompleted = completedExams.filter(exam => exam.examId !== examIdToDelete);
+        const updatedCompleted = completedExams.filter(exam => String(exam.examId) !== String(examIdToDelete));
 
         setExamsList(updatedExams);
         setCompletedExams(updatedCompleted);
@@ -460,8 +534,9 @@ function App() {
     };
 
     const handleResetStudentExam = (examId, studentName) => {
+        const targetStudent = String(studentName || '').trim().toLowerCase();
         const updatedCompleted = completedExams.filter(
-            item => !(item.examId === examId && item.studentName === studentName)
+            item => !(String(item.examId) === String(examId) && String(item.studentName || '').trim().toLowerCase() === targetStudent)
         );
         setCompletedExams(updatedCompleted);
         syncToFirebase('completedExams', updatedCompleted);
@@ -534,8 +609,9 @@ function App() {
 
     // --- HANDLER UJIAN SISWA ---
     const handleStartExam = (exam) => {
+        const activeStudentName = String(currentUser?.name || '').trim().toLowerCase();
         const hasCompleted = completedExams.some(
-            e => e.examId === exam.id && e.studentName === currentUser.name
+            e => String(e.examId) === String(exam.id) && String(e.studentName || '').trim().toLowerCase() === activeStudentName
         );
 
         if (hasCompleted) {
@@ -558,16 +634,20 @@ function App() {
         setActiveExam(exam);
     };
 
-    const handleFinishExam = (score, answers, violationCount = 0) => {
-        if (!currentUser || !activeExam) return;
+    const handleFinishExam = useCallback(async (score, answers, violationCount = 0) => {
+        const userObj = currentUserRef.current || currentUser;
+        const examObj = activeExamRef.current || activeExam;
+        if (!userObj || !examObj) return;
 
-        const hasCompleted = completedExams.some(
-            e => e.examId === activeExam.id && e.studentName === currentUser.name
+        const studentNameClean = String(userObj.name || '').trim();
+        const existingList = completedExamsRef.current || [];
+        const existingEntry = existingList.find(
+            e => String(e.examId) === String(examObj.id) && String(e.studentName || '').trim().toLowerCase() === studentNameClean.toLowerCase()
         );
 
         let result;
 
-        // Sanitasi key objek answers agar bebas dari titik desimal (.)
+        // Sanitasi key objek answers agar bebas dari titik desimal (.) dan karakter terlarang Firebase
         const safeAnswers = {};
         if (answers && typeof answers === 'object') {
             Object.entries(answers).forEach(([qId, val]) => {
@@ -576,38 +656,44 @@ function App() {
             });
         }
 
-        if (!hasCompleted) {
-            result = {
-                examId: activeExam.id,
-                name: activeExam.name,
-                studentName: currentUser.name,
-                subject: activeExam.subject,
-                grade: activeExam.grade,
-                score: score,
+        const safeScore = Number.isFinite(Number(score)) ? Number(score) : 0;
+        const safeViolations = Number.isFinite(Number(violationCount)) ? Number(violationCount) : 0;
+
+        if (!existingEntry) {
+            result = normalizeCompletedItem({
+                examId: examObj.id,
+                name: examObj.name,
+                studentName: studentNameClean,
+                subject: migrateSubjectName(examObj.subject),
+                grade: Number(examObj.grade) || userObj.grade || 0,
+                score: safeScore,
                 answers: safeAnswers,
-                violationCount: violationCount,
+                violationCount: safeViolations,
                 date: new Date().toLocaleString('id-ID'),
-            };
+            });
 
-            const updatedCompleted = [...completedExams, result];
+            const updatedCompleted = mergeCompletedExams(existingList, [result]);
+            completedExamsRef.current = updatedCompleted;
             setCompletedExams(updatedCompleted);
-            syncToFirebase('completedExams', updatedCompleted);
 
-            showToast(
-                violationCount >= 3
-                    ? 'Asesmen dihentikan otomatis karena melebihi batas pindah tab!'
-                    : 'Jawaban berhasil dikirim! Anda telah menyelesaikan asesmen.',
-                violationCount >= 3 ? 'warning' : 'success'
-            );
+            try {
+                await syncToFirebase('completedExams', updatedCompleted);
+                showToast(
+                    safeViolations >= 3
+                        ? 'Asesmen dihentikan otomatis karena melebihi batas pindah tab!'
+                        : 'Jawaban berhasil dikirim! Anda telah menyelesaikan asesmen.',
+                    safeViolations >= 3 ? 'warning' : 'success'
+                );
+            } catch (err) {
+                showToast('Hasil tersimpan di layar, namun sinkronisasi ke server sempat tertunda. Coba periksa koneksi.', 'warning');
+            }
         } else {
-            result = completedExams.find(
-                e => e.examId === activeExam.id && e.studentName === currentUser.name
-            );
+            result = existingEntry;
         }
 
         setExamResults(result);
         setActiveExam(null);
-    };
+    }, [currentUser, activeExam, syncToFirebase, showToast]);
 
     const handleBackToDashboard = () => {
         setExamResults(null);
@@ -702,8 +788,9 @@ function App() {
                 );
             }
         } else {
+            const activeStudentName = String(currentUser.name || '').trim().toLowerCase();
             const studentCompletedExams = completedExams.filter(
-                e => e.studentName === currentUser.name
+                e => String(e.studentName || '').trim().toLowerCase() === activeStudentName
             );
 
             content = (
