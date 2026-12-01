@@ -54,6 +54,7 @@ function GuruDashboard({
     subjectAssignments = [],
 }) {
     const [activeTab, setActiveTab] = useState('exams');
+    const [resettingRowKey, setResettingRowKey] = useState(null);
 
     // Penugasan mata pelajaran & kelas milik guru yang sedang login
     const teacherAssignments = useMemo(() => {
@@ -183,6 +184,22 @@ function GuruDashboard({
         resultFilterGrade,
         resultSearchQuery,
     ]);
+
+    const handleResetStudentExamClick = async (result, rowKey) => {
+        if (!onResetStudentExam || resettingRowKey === rowKey) return;
+
+        const confirmed = window.confirm(
+            `Reset status asesmen "${result.name}" milik ${result.studentName}? Nilai sebelumnya akan dihapus dan siswa dapat mengerjakan ulang.`
+        );
+        if (!confirmed) return;
+
+        setResettingRowKey(rowKey);
+        try {
+            await onResetStudentExam(result.examId, result.studentName);
+        } finally {
+            setResettingRowKey(null);
+        }
+    };
 
     // --- HANDLER CEKLIS TOKEN PADA FORM BUAT UJIAN ---
     const handleToggleRequireToken = (checked) => {
@@ -1259,9 +1276,11 @@ function GuruDashboard({
                                         const matchedExam = examsList.find(e => e.id === result.examId);
                                         const kkm = matchedExam?.kkm || 75;
                                         const isPassed = result.score >= kkm;
+                                        const rowKey = `${result.examId}-${result.studentName}-${idx}`;
+                                        const isResetting = resettingRowKey === rowKey;
 
                                         return (
-                                            <tr key={`${result.examId}-${result.studentName}-${idx}`}>
+                                            <tr key={rowKey}>
                                                 <td>{idx + 1}</td>
                                                 <td>
                                                     <strong>{result.studentName}</strong>
@@ -1329,20 +1348,12 @@ function GuruDashboard({
                                                             type="button"
                                                             className="action-button delete-btn"
                                                             style={{ marginLeft: '6px' }}
-                                                            onClick={() => {
-                                                                if (
-                                                                    window.confirm(
-                                                                        `Reset status asesmen "${result.name}" milik ${result.studentName}? Nilai sebelumnya akan dihapus dan siswa dapat mengerjakan ulang.`
-                                                                    )
-                                                                ) {
-                                                                    onResetStudentExam(
-                                                                        result.examId,
-                                                                        result.studentName
-                                                                    );
-                                                                }
-                                                            }}
+                                                            disabled={isResetting}
+                                                            onClick={() =>
+                                                                handleResetStudentExamClick(result, rowKey)
+                                                            }
                                                         >
-                                                            Reset Ujian
+                                                            {isResetting ? 'Mereset...' : 'Reset Ujian'}
                                                         </button>
                                                     )}
                                                 </td>

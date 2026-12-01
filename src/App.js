@@ -189,17 +189,23 @@ const normalizeCompletedItem = (item) => {
     };
 };
 
-const mergeCompletedExams = (existingList, incomingList) => {
+const getStudentResultKey = (examId, studentName) =>
+    `${String(examId ?? '').trim()}__${String(studentName || '').trim().toLowerCase()}`;
+
+const mergeCompletedExams = (existingList, incomingList, deletedKeysSet = null) => {
     const map = new Map();
+    const deleted = deletedKeysSet || new Set();
+
     const putItem = (raw) => {
         const item = normalizeCompletedItem(raw);
         if (!item || !item.studentName) return;
-        const key = `${String(item.examId)}__${item.studentName.toLowerCase()}`;
+        const key = getStudentResultKey(item.examId, item.studentName);
+        if (deleted.has(key)) return;
+
         const prev = map.get(key);
         if (!prev) {
             map.set(key, item);
         } else {
-            // Pertahankan entri yang memiliki skor/jawaban paling lengkap atau yang terbaru
             const prevHasAnswers = Object.keys(prev.answers || {}).length > 0;
             const nextHasAnswers = Object.keys(item.answers || {}).length > 0;
             if (!prevHasAnswers && nextHasAnswers) {
@@ -215,6 +221,23 @@ const mergeCompletedExams = (existingList, incomingList) => {
     (Array.isArray(existingList) ? existingList : []).forEach(putItem);
     (Array.isArray(incomingList) ? incomingList : []).forEach(putItem);
     return Array.from(map.values());
+};
+
+// Bersihkan sesi ujian tersimpan di localStorage (cocokkan berdasarkan examId & subjek/kelas)
+const clearExamSessionStorageByExamId = (examId) => {
+    try {
+        const targetId = String(examId ?? '');
+        const keysToRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith(`cbt_exam_session_${targetId}_`)) {
+                keysToRemove.push(k);
+            }
+        }
+        keysToRemove.forEach(k => localStorage.removeItem(k));
+    } catch (err) {
+        // Abaikan error storage
+    }
 };
 
 function App() {
@@ -240,7 +263,10 @@ function App() {
     });
     const toastTimerRef = useRef(null);
 
-    // Ref untuk menjaga data terbaru agar tidak tertimpa event listener lama atau stale closure
+    // Menyimpan key (examId__studentName) yang baru di-reset agar tidak hidup kembali oleh snapshot lama
+    const recentlyResetKeysRef = useRef(new Set());
+    const resetTimersRef = useRef(new Map());
+
     const completedExamsRef = useRef(completedExams);
     useEffect(() => {
         completedExamsRef.current = completedExams;
@@ -255,6 +281,39 @@ function App() {
     useEffect(() => {
         activeExamRef.current = activeExam;
     }, [activeExam]);
+
+    useEffect(() => {
+        return () => {
+            resetTimersRef.current.forEach(timerId => clearTimeout(timerId));
+            resetTimersRef.current.clear();
+        };
+    }, []);
+
+    const markKeysAsDeletedTemporarily = useCallback((keys) => {
+        keys.forEach((key) => {
+            if (!key) return;
+            recentlyResetKeysRef.current.add(key);
+            const prevTimer = resetTimersRef.current.get(key);
+            if (prevTimer) clearTimeout(prevTimer);
+
+            const timerId = setTimeout(() => {
+                recentlyResetKeysRef.current.delete(key);
+                resetTimersRef.current.delete(key);
+            }, 15000);
+            resetTimersRef.current.set(key, timerId);
+        });
+    }, []);
+
+    const clearDeletedKeysMark = useCallback((keys) => {
+        keys.forEach((key) => {
+            recentlyResetKeysRef.current.delete(key);
+            const prevTimer = resetTimersRef.current.get(key);
+            if (prevTimer) {
+                clearTimeout(prevTimer);
+                resetTimersRef.current.delete(key);
+            }
+        });
+    }, []);
 
     // --- HELPER TULIS KE FIREBASE ---
     const syncToFirebase = useCallback((path, data) => {
@@ -324,8 +383,20 @@ function App() {
                         setBankSoal(normalizeBankSoal(loadedSoal));
                         setSubjectAssignments(loadedAssignments);
 
-                        // Gabungkan data Firebase dengan state lokal saat ini agar nilai siswa yang baru saja di-submit tidak hilang jika ada delay/re-render
-                        setCompletedExams(prev => mergeCompletedExams(prev, loadedCompleted));
+                        const deletedSet = recentlyResetKeysRef.current;
+                        const sanitizedServerCompleted = loadedCompleted.filter((item) => {
+                            if (!item) return false;
+                            const k = getStudentResultKey(item.examId, item.studentName);
+                            return !deletedSet.has(k);
+                        });
+
+                        setCompletedExams(prev => {
+                            const filteredPrev = prev.filter((item) => {
+                                const k = getStudentResultKey(item.examId, item.studentName);
+                                return !deletedSet.has(k);
+                            });
+                            return mergeCompletedExams(filteredPrev, sanitizedServerCompleted, deletedSet);
+                        });
                     }
 
                     setIsDbLoading(false);
@@ -524,24 +595,71 @@ function App() {
     const handleDeleteExam = (examIdToDelete) => {
         const examName = examsList.find(e => e.id === examIdToDelete)?.name || 'Ujian';
         const updatedExams = examsList.filter(exam => exam.id !== examIdToDelete);
-        const updatedCompleted = completedExams.filter(exam => String(exam.examId) !== String(examIdToDelete));
+        const currentCompleted = completedExamsRef.current || completedExams;
 
+        const removedKeys = currentCompleted
+            .filter(exam => String(exam.examId) === String(examIdToDelete))
+            .map(exam => getStudentResultKey(exam.examId, exam.studentName));
+
+        markKeysAsDeletedTemporarily(removedKeys);
+
+        const updatedCompleted = currentCompleted.filter(
+            exam => String(exam.examId) !== String(examIdToDelete)
+        );
+
+        completedExamsRef.current = updatedCompleted;
         setExamsList(updatedExams);
         setCompletedExams(updatedCompleted);
-        syncToFirebase('examsList', updatedExams);
-        syncToFirebase('completedExams', updatedCompleted);
+        clearExamSessionStorageByExamId(examIdToDelete);
+
+        syncToFirebase('examsList', updatedExams).catch(() => {});
+        syncToFirebase('completedExams', updatedCompleted).catch(() => {});
         showToast(`Ujian "${examName}" berhasil dihapus beserta semua hasil siswa.`, 'error');
     };
 
-    const handleResetStudentExam = (examId, studentName) => {
+    const handleResetStudentExam = useCallback(async (examId, studentName) => {
         const targetStudent = String(studentName || '').trim().toLowerCase();
-        const updatedCompleted = completedExams.filter(
-            item => !(String(item.examId) === String(examId) && String(item.studentName || '').trim().toLowerCase() === targetStudent)
+        const targetKey = getStudentResultKey(examId, studentName);
+        const currentList = completedExamsRef.current || [];
+
+        const matchedKeys = currentList
+            .filter(
+                item =>
+                    String(item.examId) === String(examId) &&
+                    String(item.studentName || '').trim().toLowerCase() === targetStudent
+            )
+            .map(item => getStudentResultKey(item.examId, item.studentName));
+
+        const keysToMark = matchedKeys.length > 0 ? matchedKeys : [targetKey];
+        markKeysAsDeletedTemporarily(keysToMark);
+
+        const updatedCompleted = currentList.filter(
+            item =>
+                !(
+                    String(item.examId) === String(examId) &&
+                    String(item.studentName || '').trim().toLowerCase() === targetStudent
+                )
         );
+
+        completedExamsRef.current = updatedCompleted;
         setCompletedExams(updatedCompleted);
-        syncToFirebase('completedExams', updatedCompleted);
-        showToast(`Status ujian milik ${studentName} berhasil direset. Siswa dapat mengerjakan ulang.`, 'info');
-    };
+        clearExamSessionStorageByExamId(examId);
+
+        try {
+            await syncToFirebase('completedExams', updatedCompleted);
+            showToast(
+                `Status ujian milik ${studentName} berhasil direset. Siswa dapat mengerjakan ulang.`,
+                'info'
+            );
+        } catch (err) {
+            // Jika gagal menulis ke Firebase, lepaskan blokir kunci agar sinkronisasi berikutnya tidak menyembunyikan data asli
+            clearDeletedKeysMark(keysToMark);
+            showToast(
+                `Gagal menyinkronkan reset ujian ${studentName} ke server. Periksa koneksi lalu coba lagi.`,
+                'error'
+            );
+        }
+    }, [markKeysAsDeletedTemporarily, clearDeletedKeysMark, syncToFirebase, showToast]);
 
     // --- HANDLER BANK SOAL (GURU) ---
     const handleAddSoal = (newQuestion) => {
@@ -610,8 +728,11 @@ function App() {
     // --- HANDLER UJIAN SISWA ---
     const handleStartExam = (exam) => {
         const activeStudentName = String(currentUser?.name || '').trim().toLowerCase();
-        const hasCompleted = completedExams.some(
-            e => String(e.examId) === String(exam.id) && String(e.studentName || '').trim().toLowerCase() === activeStudentName
+        const currentList = completedExamsRef.current || completedExams;
+        const hasCompleted = currentList.some(
+            e =>
+                String(e.examId) === String(exam.id) &&
+                String(e.studentName || '').trim().toLowerCase() === activeStudentName
         );
 
         if (hasCompleted) {
@@ -631,6 +752,7 @@ function App() {
             return;
         }
 
+        clearExamSessionStorageByExamId(exam.id);
         setActiveExam(exam);
     };
 
@@ -640,14 +762,18 @@ function App() {
         if (!userObj || !examObj) return;
 
         const studentNameClean = String(userObj.name || '').trim();
+        const resultKey = getStudentResultKey(examObj.id, studentNameClean);
+        clearDeletedKeysMark([resultKey]);
+
         const existingList = completedExamsRef.current || [];
         const existingEntry = existingList.find(
-            e => String(e.examId) === String(examObj.id) && String(e.studentName || '').trim().toLowerCase() === studentNameClean.toLowerCase()
+            e =>
+                String(e.examId) === String(examObj.id) &&
+                String(e.studentName || '').trim().toLowerCase() === studentNameClean.toLowerCase()
         );
 
         let result;
 
-        // Sanitasi key objek answers agar bebas dari titik desimal (.) dan karakter terlarang Firebase
         const safeAnswers = {};
         if (answers && typeof answers === 'object') {
             Object.entries(answers).forEach(([qId, val]) => {
@@ -685,15 +811,19 @@ function App() {
                     safeViolations >= 3 ? 'warning' : 'success'
                 );
             } catch (err) {
-                showToast('Hasil tersimpan di layar, namun sinkronisasi ke server sempat tertunda. Coba periksa koneksi.', 'warning');
+                showToast(
+                    'Hasil tersimpan di layar, namun sinkronisasi ke server sempat tertunda. Coba periksa koneksi.',
+                    'warning'
+                );
             }
         } else {
             result = existingEntry;
         }
 
+        clearExamSessionStorageByExamId(examObj.id);
         setExamResults(result);
         setActiveExam(null);
-    }, [currentUser, activeExam, syncToFirebase, showToast]);
+    }, [currentUser, activeExam, clearDeletedKeysMark, syncToFirebase, showToast]);
 
     const handleBackToDashboard = () => {
         setExamResults(null);
