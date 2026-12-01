@@ -283,9 +283,10 @@ function App() {
     }, [activeExam]);
 
     useEffect(() => {
+        const timersMap = resetTimersRef.current;
         return () => {
-            resetTimersRef.current.forEach(timerId => clearTimeout(timerId));
-            resetTimersRef.current.clear();
+            timersMap.forEach(timerId => clearTimeout(timerId));
+            timersMap.clear();
         };
     }, []);
 
@@ -652,7 +653,6 @@ function App() {
                 'info'
             );
         } catch (err) {
-            // Jika gagal menulis ke Firebase, lepaskan blokir kunci agar sinkronisasi berikutnya tidak menyembunyikan data asli
             clearDeletedKeysMark(keysToMark);
             showToast(
                 `Gagal menyinkronkan reset ujian ${studentName} ke server. Periksa koneksi lalu coba lagi.`,
