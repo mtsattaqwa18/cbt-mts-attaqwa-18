@@ -2,13 +2,14 @@
 .ujian-container {
     max-width: 980px;
     margin: 20px auto;
-    background: var(--card-bg, #ffffff);
-    color: var(--text-primary, #0f172a);
+    background: #ffffff !important;
+    color: #0f172a !important;
     border-radius: 16px;
     box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
-    border: 1px solid rgba(148, 163, 184, 0.25);
+    border: 1px solid #cbd5e1 !important;
     overflow: hidden;
     position: relative;
+    color-scheme: light !important;
 }
 
 /* Sembunyikan tombol toggle tema global/floating jika masih terpasang dari komponen atau CSS luar saat ujian berlangsung */
@@ -27,13 +28,18 @@
     flex-wrap: wrap;
     gap: 12px;
     padding: 18px 24px;
-    background: linear-gradient(135deg, #0f766e 0%, #115e59 100%);
-    color: #ffffff;
+    background: linear-gradient(135deg, #0f766e 0%, #115e59 100%) !important;
+    color: #ffffff !important;
+}
+
+.ujian-header h2 {
+    color: #ffffff !important;
 }
 
 .ujian-header .timer {
     font-size: 1rem;
     font-weight: 700;
+    color: #ffffff !important;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -42,15 +48,16 @@
 .countdown-badge {
     display: inline-flex;
     align-items: center;
-    background: rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.22) !important;
+    color: #ffffff !important;
     padding: 6px 12px;
     border-radius: 999px;
     font-variant-numeric: tabular-nums;
 }
 
 .countdown-badge.critical {
-    background: #dc2626;
-    color: #ffffff;
+    background: #dc2626 !important;
+    color: #ffffff !important;
     animation: pulseCritical 1s infinite;
 }
 
@@ -61,6 +68,8 @@
 
 .ujian-main {
     padding: 24px;
+    background: #ffffff !important;
+    color: #0f172a !important;
 }
 
 .question-navigation {
@@ -70,69 +79,97 @@
     margin-bottom: 20px;
 }
 
-.nav-button {
+.ujian-container .nav-button {
     width: 38px;
     height: 38px;
     border-radius: 8px;
-    border: 1px solid rgba(148, 163, 184, 0.45);
-    background: transparent;
-    color: inherit;
+    border: 1.5px solid #94a3b8 !important;
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
     font-weight: 700;
+    font-size: 0.95rem;
     cursor: pointer;
     transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1 !important;
+    -webkit-text-fill-color: #0f172a !important;
 }
 
-.nav-button:hover {
-    border-color: #0f766e;
+.ujian-container .nav-button:hover {
+    border-color: #0f766e !important;
+    background: #ccfbf1 !important;
+    color: #0f172a !important;
+    -webkit-text-fill-color: #0f172a !important;
 }
 
-.nav-button.answered {
-    background: #0f766e;
-    color: #ffffff;
-    border-color: #0f766e;
+.ujian-container .nav-button.answered {
+    background: #0f766e !important;
+    color: #ffffff !important;
+    border-color: #0f766e !important;
+    -webkit-text-fill-color: #ffffff !important;
 }
 
-.nav-button.active {
-    outline: 3px solid rgba(15, 118, 110, 0.35);
+.ujian-container .nav-button.active {
+    outline: 3px solid rgba(15, 118, 110, 0.45) !important;
+    border-color: #0f766e !important;
     transform: translateY(-1px);
 }
 
-.question-card {
-    background: rgba(248, 250, 252, 0.85);
-    border: 1px solid rgba(148, 163, 184, 0.3);
+.ujian-container .question-card {
+    background: #f8fafc !important;
+    color: #0f172a !important;
+    border: 1.5px solid #cbd5e1 !important;
     border-radius: 12px;
     padding: 20px;
+    opacity: 1 !important;
 }
 
-.question-text {
+.ujian-container .question-text,
+.ujian-container .question-text * {
+    color: #0f172a !important;
+    -webkit-text-fill-color: #0f172a !important;
+    opacity: 1 !important;
+}
+
+.ujian-container .question-text {
     margin-bottom: 18px;
 }
 
-.options {
+.ujian-container .options {
     display: flex;
     flex-direction: column;
     gap: 10px;
 }
 
-.option-label {
+.ujian-container .option-label {
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 12px 14px;
     border-radius: 10px;
-    border: 1px solid rgba(148, 163, 184, 0.35);
-    background: #ffffff;
-    color: #0f172a;
+    border: 1.5px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-text-fill-color: #0f172a !important;
     cursor: pointer;
     transition: border-color 0.15s ease, background-color 0.15s ease;
+    opacity: 1 !important;
 }
 
-.option-label:hover {
-    border-color: #0f766e;
-    background: rgba(15, 118, 110, 0.05);
+.ujian-container .option-label span {
+    color: #0f172a !important;
+    -webkit-text-fill-color: #0f172a !important;
 }
 
-.option-label input[type="radio"] {
+.ujian-container .option-label:hover {
+    border-color: #0f766e !important;
+    background: #f0fdfa !important;
+    color: #0f172a !important;
+}
+
+.ujian-container .option-label input[type="radio"] {
     accent-color: #0f766e;
     width: 17px;
     height: 17px;
@@ -140,34 +177,37 @@
     flex-shrink: 0;
 }
 
-.ujian-footer {
+.ujian-container .ujian-footer {
     display: flex;
     justify-content: space-between;
     align-items: center;
     padding: 16px 24px;
-    border-top: 1px solid rgba(148, 163, 184, 0.25);
-    background: rgba(248, 250, 252, 0.65);
+    border-top: 1px solid #cbd5e1 !important;
+    background: #f8fafc !important;
+    color: #0f172a !important;
 }
 
-.ujian-footer button {
+.ujian-container .ujian-footer button {
     padding: 10px 18px;
     border-radius: 8px;
-    border: 1px solid rgba(148, 163, 184, 0.45);
-    background: #ffffff;
-    color: #0f172a;
+    border: 1.5px solid #94a3b8 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-text-fill-color: #0f172a !important;
     font-weight: 700;
     cursor: pointer;
 }
 
-.ujian-footer button:disabled {
-    opacity: 0.45;
+.ujian-container .ujian-footer button:disabled {
+    opacity: 0.45 !important;
     cursor: not-allowed;
 }
 
-.ujian-footer .submit-button {
-    background: #059669;
-    color: #ffffff;
-    border-color: #059669;
+.ujian-container .ujian-footer .submit-button {
+    background: #059669 !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    border-color: #059669 !important;
 }
 
 .prep-countdown-circle {
@@ -180,14 +220,15 @@
     justify-content: center;
     font-size: 2rem;
     font-weight: 800;
-    color: #ffffff;
-    background: linear-gradient(135deg, #0f766e 0%, #059669 100%);
+    color: #ffffff !important;
+    background: linear-gradient(135deg, #0f766e 0%, #059669 100%) !important;
     box-shadow: 0 10px 24px rgba(15, 118, 110, 0.28);
 }
 
 .no-questions-error {
     text-align: center;
     padding: 40px 24px;
+    color: #0f172a !important;
 }
 
 .no-questions-error button {
@@ -195,8 +236,8 @@
     padding: 10px 20px;
     border-radius: 8px;
     border: none;
-    background: #0f766e;
-    color: #ffffff;
+    background: #0f766e !important;
+    color: #ffffff !important;
     font-weight: 700;
     cursor: pointer;
 }
@@ -205,7 +246,7 @@
 .violation-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(15, 23, 42, 0.68);
+    background: rgba(15, 23, 42, 0.72);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -216,17 +257,22 @@
 .violation-modal {
     width: 100%;
     max-width: 440px;
-    background: #ffffff;
-    color: #0f172a;
+    background: #ffffff !important;
+    color: #0f172a !important;
     border-radius: 14px;
     padding: 24px;
     text-align: center;
     box-shadow: 0 20px 40px rgba(0, 0, 0, 0.25);
 }
 
+.violation-modal h3,
+.violation-modal p {
+    color: #0f172a !important;
+}
+
 .violation-icon {
     font-size: 2.2rem;
-    color: #ef4444;
+    color: #ef4444 !important;
     margin-bottom: 8px;
 }
 
@@ -234,7 +280,7 @@
     margin: 12px 0;
     padding: 10px 14px;
     border-radius: 8px;
-    background: rgba(239, 68, 68, 0.1);
-    color: #b91c1c;
+    background: rgba(239, 68, 68, 0.12) !important;
+    color: #b91c1c !important;
     font-weight: 700;
 }

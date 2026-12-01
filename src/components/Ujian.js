@@ -230,7 +230,6 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
         return Number.isFinite(calculated) ? calculated : 0;
     }, []);
 
-    // Dispatcher pengiriman hasil yang tahan banting: selalu menggunakan snapshot terbaru & tidak mudah gagal meski parent async
     const dispatchFinishResult = useCallback(
         (scoreValue, answersSnapshot, violationsSnapshot) => {
             const safeScore = Number.isFinite(Number(scoreValue)) ? Number(scoreValue) : 0;
@@ -244,7 +243,6 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                 const maybePromise = finishFn(safeScore, safeAnswers, safeViolations);
                 if (maybePromise && typeof maybePromise.catch === 'function') {
                     maybePromise.catch(() => {
-                        // Jika penyimpanan ke backend/Firebase sempat gagal saat koneksi goyah, izinkan coba kirim ulang
                         isSubmittedRef.current = false;
                     });
                 }
@@ -392,7 +390,15 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
     // --- TAMPILAN COUNTDOWN PERSIAPAN ---
     if (!isExamStarted) {
         return (
-            <div className="ujian-container" style={{ textAlign: 'center', padding: '50px 24px', backgroundColor: '#ffffff', color: '#0f172a' }}>
+            <div
+                className="ujian-container"
+                style={{
+                    textAlign: 'center',
+                    padding: '50px 24px',
+                    backgroundColor: '#ffffff',
+                    color: '#0f172a',
+                }}
+            >
                 <h2 style={{ color: '#0f172a' }}>{exam.name}</h2>
                 <p style={{ color: '#475569', marginBottom: '24px' }}>
                     {exam.subject} &bull; Kelas {exam.grade} &bull; {exam.totalQuestions} Soal ({exam.timeLimit / 60} Menit)
@@ -444,7 +450,13 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
     const currentQuestion = questions[currentQuestionIndex];
 
     return (
-        <div className="ujian-container" style={{ backgroundColor: '#ffffff', color: '#0f172a' }}>
+        <div
+            className="ujian-container"
+            style={{
+                backgroundColor: '#ffffff',
+                color: '#0f172a',
+            }}
+        >
             {/* MODAL PERINGATAN PINDAH TAB / KELUAR HALAMAN */}
             {showViolationModal && (
                 <div className="violation-overlay">
@@ -501,9 +513,11 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                                     isAnswered ? 'answered' : ''
                                 }`}
                                 style={{
-                                    backgroundColor: isAnswered ? '#0f766e' : '#f8fafc',
+                                    backgroundColor: isAnswered ? '#0f766e' : '#f1f5f9',
                                     color: isAnswered ? '#ffffff' : '#0f172a',
+                                    WebkitTextFillColor: isAnswered ? '#ffffff' : '#0f172a',
                                     borderColor: isAnswered ? '#0f766e' : '#94a3b8',
+                                    opacity: 1,
                                 }}
                                 onClick={() => setCurrentQuestionIndex(index)}
                                 title={isAnswered ? 'Sudah Dijawab' : 'Belum Dijawab'}
@@ -515,21 +529,33 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                 </div>
 
                 {currentQuestion && (
-                    <div className="question-card" style={{ backgroundColor: '#f8fafc', color: '#0f172a' }}>
+                    <div
+                        className="question-card"
+                        style={{
+                            backgroundColor: '#f8fafc',
+                            color: '#0f172a',
+                            borderColor: '#cbd5e1',
+                            opacity: 1,
+                        }}
+                    >
                         <div
                             className="question-text"
                             dir={isArabicText(currentQuestion.text) ? 'rtl' : 'ltr'}
                             style={{
                                 color: '#0f172a',
+                                WebkitTextFillColor: '#0f172a',
+                                opacity: 1,
                                 fontSize: isArabicText(currentQuestion.text) ? '1.35rem' : '1.05rem',
                                 lineHeight: isArabicText(currentQuestion.text) ? '1.9' : '1.55',
                             }}
                         >
-                            <strong style={{ color: '#0f172a' }}>
+                            <strong style={{ color: '#0f172a', WebkitTextFillColor: '#0f172a' }}>
                                 Soal {currentQuestionIndex + 1} / {questions.length}
                             </strong>{' '}
                             ({currentQuestion.weight} Poin):{' '}
-                            <span style={{ color: '#0f172a' }}>{currentQuestion.text}</span>
+                            <span style={{ color: '#0f172a', WebkitTextFillColor: '#0f172a' }}>
+                                {currentQuestion.text}
+                            </span>
 
                             {currentQuestion.imageUrl && (
                                 <div style={{ marginTop: '12px', textAlign: 'center' }}>
@@ -558,6 +584,9 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                                         style={{
                                             backgroundColor: '#ffffff',
                                             color: '#0f172a',
+                                            WebkitTextFillColor: '#0f172a',
+                                            borderColor: '#cbd5e1',
+                                            opacity: 1,
                                             fontSize: arabicOpt ? '1.2rem' : '0.98rem',
                                         }}
                                     >
@@ -568,7 +597,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
                                             checked={answers[currentQuestion.id] === optObj.originalKey}
                                             onChange={() => handleAnswer(currentQuestion.id, optObj.originalKey)}
                                         />
-                                        <span style={{ color: '#0f172a' }}>
+                                        <span style={{ color: '#0f172a', WebkitTextFillColor: '#0f172a' }}>
                                             {displayLabel}. {optObj.text}
                                         </span>
                                     </label>
@@ -580,7 +609,13 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
 
             </main>
 
-            <footer className="ujian-footer" style={{ backgroundColor: '#f8fafc', color: '#0f172a' }}>
+            <footer
+                className="ujian-footer"
+                style={{
+                    backgroundColor: '#f8fafc',
+                    color: '#0f172a',
+                }}
+            >
                 <button
                     type="button"
                     onClick={() => setCurrentQuestionIndex(prev => Math.max(0, prev - 1))}
