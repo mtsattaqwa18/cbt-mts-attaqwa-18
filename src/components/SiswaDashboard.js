@@ -19,7 +19,7 @@ function SiswaDashboard({
     const [tokenInput, setTokenInput] = useState('');
     const [tokenError, setTokenError] = useState('');
 
-    // Mode terang/gelap khusus dashboard siswa (diletakkan di pojok kanan bawah agar tidak mengganggu area soal & tombol navigasi ujian)
+    // Mode terang/gelap khusus dashboard siswa (diletakkan di bagian atas kanan header, tetap pada posisinya tanpa mengikuti scroll)
     const [isDarkMode, setIsDarkMode] = useState(() => {
         try {
             return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
@@ -119,7 +119,13 @@ function SiswaDashboard({
         >
             <div className="siswa-dashboard" style={cardThemeStyle}>
                 {/* HEADER */}
-                <header className="dashboard-header">
+                <header
+                    className="dashboard-header"
+                    style={{
+                        position: 'relative',
+                        paddingRight: '132px',
+                    }}
+                >
                     <div>
                         <h2>Dashboard Siswa</h2>
                         <p className="header-subtitle">
@@ -135,6 +141,35 @@ function SiswaDashboard({
                             Logout
                         </button>
                     </div>
+
+                    {/* TOMBOL MODE TERANG / GELAP DI BAGIAN ATAS KANAN (TETAP DI POSISINYA, TIDAK MENGIKUTI SCROLL) */}
+                    <button
+                        type="button"
+                        aria-label="Toggle Mode Terang atau Gelap"
+                        onClick={() => setIsDarkMode(prev => !prev)}
+                        style={{
+                            position: 'absolute',
+                            top: '14px',
+                            right: '14px',
+                            padding: '7px 12px',
+                            borderRadius: '999px',
+                            border: isDarkMode
+                                ? '1px solid rgba(148, 163, 184, 0.45)'
+                                : '1px solid rgba(15, 23, 42, 0.16)',
+                            backgroundColor: isDarkMode ? '#0f172a' : '#ffffff',
+                            color: isDarkMode ? '#f8fafc' : '#0f172a',
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            boxShadow: '0 2px 8px rgba(15, 23, 42, 0.08)',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                        }}
+                    >
+                        <i className={isDarkMode ? 'fas fa-sun' : 'fas fa-moon'}></i>
+                        <span>{isDarkMode ? 'Terang' : 'Gelap'}</span>
+                    </button>
                 </header>
 
                 {/* NAVIGASI TAB */}
@@ -189,7 +224,7 @@ function SiswaDashboard({
                                 </h3>
                                 <ul>
                                     <li>
-                                        <strong>Dilarang</strong> membuka aplikasi atau tab lain selama asesmen berlangsung (maksimal 3x peringatan, pelanggaran ke-4 ujian otomatis selesai).
+                                        <strong>Dilarang</strong> membuka tab atau aplikasi lain selama asesmen berlangsung (maksimal 3x peringatan, pelanggaran ke-4 ujian otomatis selesai).
                                     </li>
                                     <li>Gunakan kertas buram untuk membantu menghitung.</li>
                                     <li>Pilihlah salah satu jawaban yang Anda anggap paling benar.</li>
@@ -351,37 +386,6 @@ function SiswaDashboard({
                     </div>
                 )}
             </div>
-
-            {/* TOMBOL MODE TERANG / GELAP DI POJOK KANAN BAWAH (AMAN & TIDAK MENGGANGGU AREA SOAL/JAWABAN) */}
-            <button
-                type="button"
-                aria-label="Toggle Mode Terang atau Gelap"
-                onClick={() => setIsDarkMode(prev => !prev)}
-                style={{
-                    position: 'fixed',
-                    right: '16px',
-                    bottom: '16px',
-                    zIndex: 900,
-                    padding: '9px 14px',
-                    borderRadius: '999px',
-                    border: isDarkMode
-                        ? '1px solid rgba(148, 163, 184, 0.45)'
-                        : '1px solid rgba(15, 23, 42, 0.16)',
-                    backgroundColor: isDarkMode ? '#1e293b' : '#ffffff',
-                    color: isDarkMode ? '#f8fafc' : '#0f172a',
-                    fontSize: '0.8rem',
-                    fontWeight: 700,
-                    boxShadow: '0 6px 18px rgba(15, 23, 42, 0.16)',
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    opacity: 0.92,
-                }}
-            >
-                <i className={isDarkMode ? 'fas fa-sun' : 'fas fa-moon'}></i>
-                <span>{isDarkMode ? 'Mode Terang' : 'Mode Gelap'}</span>
-            </button>
 
             {/* MODAL INPUT TOKEN SEBELUM MULAI UJIAN */}
             {tokenModalExam && (
