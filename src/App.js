@@ -148,9 +148,10 @@ const normalizeExamsList = (list) => {
     if (!Array.isArray(list)) return [];
     return list.filter(Boolean).map(e => {
         const requireToken = Boolean(e.requireToken);
+        const rawToken = String(e.examToken || e.token || '').trim().toUpperCase();
         const normalizedToken = requireToken
-            ? String(e.examToken || generateExamToken()).trim().toUpperCase()
-            : null;
+            ? (rawToken || generateExamToken())
+            : (rawToken || null);
         return {
             ...e,
             subject: migrateSubjectName(e.subject),
@@ -159,6 +160,8 @@ const normalizeExamsList = (list) => {
             shuffleOptions: Boolean(e.shuffleOptions),
             requireToken,
             examToken: normalizedToken,
+            token: normalizedToken,
+            isActive: e.isActive !== undefined ? Boolean(e.isActive) : true,
         };
     });
 };
@@ -223,7 +226,6 @@ const mergeCompletedExams = (existingList, incomingList, deletedKeysSet = null) 
     return Array.from(map.values());
 };
 
-// Bersihkan sesi ujian tersimpan di localStorage (cocokkan berdasarkan examId & subjek/kelas)
 const clearExamSessionStorageByExamId = (examId) => {
     try {
         const targetId = String(examId ?? '');
@@ -263,7 +265,6 @@ function App() {
     });
     const toastTimerRef = useRef(null);
 
-    // Menyimpan key (examId__studentName) yang baru di-reset agar tidak hidup kembali oleh snapshot lama
     const recentlyResetKeysRef = useRef(new Set());
     const resetTimersRef = useRef(new Map());
 
@@ -316,7 +317,6 @@ function App() {
         });
     }, []);
 
-    // --- HELPER TULIS KE FIREBASE ---
     const syncToFirebase = useCallback((path, data) => {
         return set(ref(db, `cbt_data/${path}`), data).catch(err => {
             console.error(`Gagal menyimpan ${path} ke Firebase:`, err);
@@ -324,7 +324,6 @@ function App() {
         });
     }, []);
 
-    // --- LISTENER REAL-TIME FIREBASE ---
     useEffect(() => {
         try {
             const cbtRef = ref(db, 'cbt_data');
@@ -503,6 +502,12 @@ function App() {
         syncToFirebase('subjectAssignments', updatedAssignments);
     };
 
+    const handleUpdateExamsList = (updatedExams) => {
+        const normalized = normalizeExamsList(updatedExams);
+        setExamsList(normalized);
+        syncToFirebase('examsList', normalized).catch(() => {});
+    };
+
     const handleRestoreBackup = (backupPayload) => {
         const restoredUsers = Array.isArray(backupPayload.users) ? backupPayload.users : allUsers;
         const restoredExams = normalizeExamsList(backupPayload.examsList || []);
@@ -530,11 +535,11 @@ function App() {
             });
     };
 
-    // --- HANDLER MANAJEMEN UJIAN (GURU) ---
+    // --- HANDLER MANAJEMEN UJIAN (GURU & ADMIN) ---
     const handleAddExam = (examDetails) => {
         const requireToken = Boolean(examDetails.requireToken);
         const generatedToken = requireToken
-            ? String(examDetails.examToken || generateExamToken()).trim().toUpperCase()
+            ? String(examDetails.examToken || examDetails.token || generateExamToken()).trim().toUpperCase()
             : null;
 
         const newExam = {
@@ -549,11 +554,12 @@ function App() {
             shuffleOptions: Boolean(examDetails.shuffleOptions),
             requireToken,
             examToken: generatedToken,
+            token: generatedToken,
             isActive: true,
         };
         const updatedList = [...examsList, newExam];
         setExamsList(updatedList);
-        syncToFirebase('examsList', updatedList);
+        syncToFirebase('examsList', updatedList).catch(() => {});
         showToast(
             requireToken
                 ? `Ujian "${newExam.name}" ditambahkan dengan Token: ${generatedToken}.`
@@ -574,11 +580,12 @@ function App() {
                       ...e,
                       requireToken: true,
                       examToken: newToken,
+                      token: newToken,
                   }
                 : e
         );
         setExamsList(updatedList);
-        syncToFirebase('examsList', updatedList);
+        syncToFirebase('examsList', updatedList).catch(() => {});
         showToast(`Token ujian "${targetExam.name}" direset menjadi: ${newToken}`, 'info');
     };
 
@@ -589,7 +596,7 @@ function App() {
             e.id === examId ? { ...e, isActive: !e.isActive } : e
         );
         setExamsList(updatedList);
-        syncToFirebase('examsList', updatedList);
+        syncToFirebase('examsList', updatedList).catch(() => {});
         showToast(`Status ujian "${exam.name}" diubah menjadi ${exam.isActive ? 'Non-aktif' : 'Aktif'}.`, 'info');
     };
 
@@ -829,7 +836,6 @@ function App() {
         setExamResults(null);
     };
 
-    // --- TAMPILAN LOADING AWAL FIREBASE ---
     if (isDbLoading) {
         return (
             <div className="App" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '100vh' }}>
@@ -879,6 +885,11 @@ function App() {
                     subjectAssignments={subjectAssignments}
                     onUpdateAssignments={handleUpdateAssignments}
                     examsList={examsList}
+                    onUpdateExams={handleUpdateExamsList}
+                    onAddExam={handleAddExam}
+                    onToggleExamStatus={handleToggleExamStatus}
+                    onDeleteExam={handleDeleteExam}
+                    onResetExamToken={handleResetExamToken}
                     completedExams={completedExams}
                     onRestoreBackup={handleRestoreBackup}
                 />
