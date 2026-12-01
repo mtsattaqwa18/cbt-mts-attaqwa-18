@@ -62,6 +62,48 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
     const sessionKey = `cbt_exam_session_${exam.id}_${exam.subject}_${exam.grade}`;
     const savedSessionRef = useRef(loadSavedSession(sessionKey));
 
+    // Sembunyikan tombol mode terang/gelap yang berada di luar alur komponen Ujian (misal pojok kiri bawah dari App.js/index.css) saat ujian aktif
+    useEffect(() => {
+        const hiddenElements = [];
+        const candidates = document.querySelectorAll('button, [role="button"], a, div');
+
+        candidates.forEach((el) => {
+            if (el.closest('.ujian-container')) return;
+            const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+            const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+            const txt = (el.textContent || '').trim().toLowerCase();
+            const style = window.getComputedStyle(el);
+            const isFloatingBottomLeft =
+                (style.position === 'fixed' || style.position === 'absolute') &&
+                parseFloat(style.bottom) >= 0 &&
+                parseFloat(style.left) >= 0 &&
+                el.offsetWidth > 0 &&
+                el.offsetWidth <= 180 &&
+                el.offsetHeight <= 80;
+
+            const isThemeButton =
+                aria.includes('theme') ||
+                aria.includes('gelap') ||
+                aria.includes('terang') ||
+                aria.includes('dark') ||
+                cls.includes('theme-toggle') ||
+                cls.includes('dark-toggle') ||
+                cls.includes('mode-toggle') ||
+                (isFloatingBottomLeft && (txt.includes('gelap') || txt.includes('terang') || txt.includes('dark') || txt.includes('light')));
+
+            if (isThemeButton) {
+                hiddenElements.push({ el, prevDisplay: el.style.display });
+                el.style.display = 'none';
+            }
+        });
+
+        return () => {
+            hiddenElements.forEach(({ el, prevDisplay }) => {
+                el.style.display = prevDisplay;
+            });
+        };
+    }, []);
+
     // Kunci daftar soal sekali saja saat komponen dipasang agar update bankSoal dari Firebase tidak mengacak ulang
     const [questions] = useState(() => {
         const saved = savedSessionRef.current;
@@ -227,7 +269,7 @@ function Ujian({ exam, onFinish, bankSoal = [] }) {
         }
     }, [isExamStarted, timeLeft, handleSubmit, violationCount]);
 
-    // --- DETEKSI PINDAH TAB / KELUAR HALAMAN BROWSER (TIDAK TERPICU SAAT SWIPE NOTIFIKASI DI TEMPAT) ---
+    // --- DETEKSI PINDAH TAB / KELUAR HALAMAN BROWSER ---
     useEffect(() => {
         if (!isExamStarted || !hasEnoughQuestions) return;
 
