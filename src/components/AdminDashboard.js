@@ -5,6 +5,8 @@ import { SUBJECT_GROUPS, ALL_SUBJECTS, GRADES } from '../constants/subjects';
 import { generateExamToken, normalizeToken } from '../utils/tokenUtils';
 import './AdminDashboard.css';
 
+const LABELS = ['A', 'B', 'C', 'D'];
+
 // Generator Username Unik Siswa (Contoh: della.7482)
 const generateUniqueUsername = (fullName, grade, existingUsernames = new Set()) => {
     const cleanFirstName =
@@ -62,6 +64,16 @@ const generateUniquePassword = (length = 6) => {
 const getEffectiveExamToken = (exam) =>
     normalizeToken(exam?.examToken || exam?.token || '');
 
+const normalizeOptions = (options) => {
+    if (Array.isArray(options)) return options;
+    if (options && typeof options === 'object') {
+        return LABELS.map(k => options[k] || '');
+    }
+    return ['', '', '', ''];
+};
+
+const isArabicText = (text) => /[\u0600-\u06FF]/.test(String(text || ''));
+
 const escapeHtml = (value) =>
     String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -78,6 +90,11 @@ function AdminDashboard({
     showToast,
     bankSoal = [],
     onUpdateQuestions,
+    onAddSoal,
+    onBulkAddSoal,
+    onEditSoal,
+    onDeleteSoal,
+    onDeleteAllSoal,
     subjectAssignments = [],
     onUpdateAssignments,
     examsList = [],
@@ -96,6 +113,18 @@ function AdminDashboard({
     const [gradeFilter, setGradeFilter] = useState('all');
     const [searchQuery, setSearchQuery] = useState('');
     const [teacherSearchQuery, setTeacherSearchQuery] = useState('');
+
+    // State Tab Bank Soal & Import Soal (seperti GuruDashboard)
+    const [selectedSubject, setSelectedSubject] = useState(ALL_SUBJECTS[0]);
+    const [selectedGrade, setSelectedGrade] = useState(GRADES[0] || 7);
+    const [editingQuestion, setEditingQuestion] = useState(null);
+    const [newQuestion, setNewQuestion] = useState({
+        text: '',
+        imageUrl: '',
+        options: ['', '', '', ''],
+        key: 'A',
+        weight: 10,
+    });
 
     // State filter Riwayat Nilai per Mata Pelajaran, per Kelas & Pencarian
     const [resultFilterSubject, setResultFilterSubject] = useState('all');
@@ -176,6 +205,13 @@ function AdminDashboard({
         return matchesGrade && matchesSearch;
     });
 
+    // Soal sesuai filter mata pelajaran & kelas yang dipilih
+    const filteredQuestions = useMemo(() => {
+        return bankSoal.filter(
+            q => q.subject === selectedSubject && Number(q.grade) === Number(selectedGrade)
+        );
+    }, [bankSoal, selectedSubject, selectedGrade]);
+
     // Riwayat nilai siswa terfilter per mata pelajaran, per kelas, dan pencarian
     const filteredResults = useMemo(() => {
         const q = resultSearchQuery.trim().toLowerCase();
@@ -202,6 +238,234 @@ function AdminDashboard({
                 ))}
             </optgroup>
         ));
+
+    // --- HELPER BANK SOAL & IMPORT SOAL (KOMPATIBEL DENGAN CALLBACK GURU / ADMIN) ---
+    const commitBankSoalUpdate = (nextBankSoal, toastMsg, toastType = 'success') => {
+        if (typeof onUpdateQuestions === 'function') {
+            onUpdateQuestions(nextBankSoal);
+            if (toastMsg && typeof showToast === 'function') {
+                showToast(toastMsg, toastType);
+            }
+        } else if (typeof showToast === 'function') {
+            showToast('Hubungkan prop onUpdateQuestions atau handler bank soal di App.js.', 'warning');
+        }
+    };
+
+    const handleAddQuestionSubmit = (e) => {
+        e.preventDefault();
+        if (!newQuestion.text.trim()) {
+            showToast('Teks pertanyaan wajib diisi.', 'warning');
+            return;
+        }
+        if (newQuestion.options.some(opt => !opt.trim())) {
+            showToast('Keempat pilihan jawaban (A, B, C, D) wajib diisi.', 'warning');
+            return;
+        }
+
+        const payload = {
+            text: newQuestion.text.trim(),
+            imageUrl: (newQuestion.imageUrl || '').trim(),
+            options: newQuestion.options.map(opt => opt.trim()),
+            key: newQuestion.key,
+            weight: Number(newQuestion.weight) || 10,
+            subject: selectedSubject,
+            grade: Number(selectedGrade),
+        };
+
+        if (typeof onAddSoal === 'function') {
+            onAddSoal(payload);
+        } else {
+            const created = {
+                ...payload,
+                id: Date.now() + Math.floor(Math.random() * 1000),
+            };
+            commitBankSoalUpdate([...bankSoal, created], 'Soal berhasil ditambahkan ke Bank Soal.');
+        }
+
+        setNewQuestion({
+            text: '',
+            imageUrl: '',
+            options: ['', '', '', ''],
+            key: 'A',
+            weight: 10,
+        });
+    };
+
+    const handleStartEdit = (soal) => {
+        setEditingQuestion({
+            ...soal,
+            imageUrl: soal.imageUrl || '',
+            options: normalizeOptions(soal.options),
+        });
+    };
+
+    const handleSaveEdit = (e) => {
+        e.preventDefault();
+        if (!editingQuestion.text.trim() || editingQuestion.options.some(opt => !opt.trim())) {
+            showToast('Pertanyaan dan semua opsi jawaban tidak boleh kosong.', 'warning');
+            return;
+        }
+
+        const updatedSoal = {
+            ...editingQuestion,
+            text: editingQuestion.text.trim(),
+            imageUrl: (editingQuestion.imageUrl || '').trim(),
+            options: editingQuestion.options.map(opt => opt.trim()),
+            weight: Number(editingQuestion.weight) || 10,
+        };
+
+        if (typeof onEditSoal === 'function') {
+            onEditSoal(updatedSoal);
+        } else {
+            const nextList = bankSoal.map(item =>
+                item.id === updatedSoal.id ? updatedSoal : item
+            );
+            commitBankSoalUpdate(nextList, 'Perubahan soal berhasil disimpan.');
+        }
+
+        setEditingQuestion(null);
+    };
+
+    const handleDeleteSingleQuestion = (soalId) => {
+        if (!window.confirm('Yakin hapus soal ini?')) return;
+        if (typeof onDeleteSoal === 'function') {
+            onDeleteSoal(soalId);
+        } else {
+            const nextList = bankSoal.filter(item => item.id !== soalId);
+            commitBankSoalUpdate(nextList, 'Soal berhasil dihapus.', 'info');
+        }
+    };
+
+    const handleDeleteAllFilteredQuestions = () => {
+        if (
+            !window.confirm(
+                `PERINGATAN! Hapus SEMUA (${filteredQuestions.length}) soal ${selectedSubject} Kelas ${selectedGrade}?`
+            )
+        ) {
+            return;
+        }
+        if (typeof onDeleteAllSoal === 'function') {
+            onDeleteAllSoal(selectedSubject, selectedGrade);
+        } else {
+            const nextList = bankSoal.filter(
+                item => !(item.subject === selectedSubject && Number(item.grade) === Number(selectedGrade))
+            );
+            commitBankSoalUpdate(
+                nextList,
+                `Semua soal ${selectedSubject} Kelas ${selectedGrade} berhasil dihapus.`,
+                'info'
+            );
+        }
+    };
+
+    const handleDownloadSoalTemplate = () => {
+        const rows = [
+            [
+                'No',
+                'Pertanyaan',
+                'Opsi A',
+                'Opsi B',
+                'Opsi C',
+                'Opsi D',
+                'Kunci (A/B/C/D)',
+                'Bobot Poin',
+                'URL Gambar (Opsional)',
+            ],
+            [
+                1,
+                'Contoh: Rukun Islam yang kedua adalah...',
+                'Syahadat',
+                'Salat',
+                'Zakat',
+                'Puasa',
+                'B',
+                10,
+                '',
+            ],
+        ];
+        const ws = XLSX.utils.aoa_to_sheet(rows);
+        ws['!cols'] = [
+            { wch: 5 },
+            { wch: 45 },
+            { wch: 20 },
+            { wch: 20 },
+            { wch: 20 },
+            { wch: 20 },
+            { wch: 15 },
+            { wch: 12 },
+            { wch: 30 },
+        ];
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Template Bank Soal');
+        XLSX.writeFile(wb, `Template_Soal_${selectedSubject}_Kelas_${selectedGrade}.xlsx`);
+        showToast('Template Excel Bank Soal berhasil diunduh!', 'info');
+    };
+
+    const handleUploadSoalExcel = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+            try {
+                const data = new Uint8Array(evt.target.result);
+                const wb = XLSX.read(data, { type: 'array' });
+                const ws = wb.Sheets[wb.SheetNames[0]];
+                const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
+
+                const importedQuestions = [];
+
+                rows.slice(1).forEach((row, idx) => {
+                    if (!row || !row[1]) return;
+                    const qText = String(row[1]).trim();
+                    if (!qText || qText.toLowerCase().includes('pertanyaan')) return;
+
+                    const opts = [
+                        String(row[2] || '').trim(),
+                        String(row[3] || '').trim(),
+                        String(row[4] || '').trim(),
+                        String(row[5] || '').trim(),
+                    ];
+
+                    if (opts.some(o => !o)) return;
+
+                    const rawKey = String(row[6] || 'A').trim().toUpperCase();
+                    const validKey = LABELS.includes(rawKey) ? rawKey : 'A';
+                    const weightVal = parseInt(row[7], 10) || 10;
+                    const imgUrl = String(row[8] || '').trim();
+
+                    importedQuestions.push({
+                        id: Date.now() + idx * 100 + Math.floor(Math.random() * 100),
+                        text: qText,
+                        imageUrl: imgUrl,
+                        options: opts,
+                        key: validKey,
+                        weight: weightVal,
+                        subject: selectedSubject,
+                        grade: Number(selectedGrade),
+                    });
+                });
+
+                if (importedQuestions.length > 0) {
+                    if (typeof onBulkAddSoal === 'function') {
+                        onBulkAddSoal(importedQuestions);
+                    } else {
+                        commitBankSoalUpdate(
+                            [...bankSoal, ...importedQuestions],
+                            `${importedQuestions.length} soal berhasil diimpor ke ${selectedSubject} Kelas ${selectedGrade}!`
+                        );
+                    }
+                } else {
+                    showToast('Tidak ada baris soal valid ditemukan dalam file Excel.', 'warning');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Gagal membaca file Excel soal.', 'error');
+            }
+        };
+        reader.readAsArrayBuffer(file);
+        e.target.value = null;
+    };
 
     // --- KELOLA JADWAL ASESMEN & TOKEN ---
     const commitExamsUpdate = (updatedExams, message) => {
@@ -978,7 +1242,7 @@ function AdminDashboard({
                     <div>
                         <h2>Dashboard Administrator</h2>
                         <p className="header-subtitle">
-                            Manajemen Akun Siswa, Guru, Pengampu Mapel, Jadwal Asesmen &amp; Riwayat Nilai
+                            Manajemen Akun Siswa, Guru, Pengampu Mapel, Jadwal Asesmen, Bank Soal &amp; Riwayat Nilai
                         </p>
                     </div>
                     <div className="user-info">
@@ -1074,6 +1338,12 @@ function AdminDashboard({
                         onClick={() => setActiveTab('tokens')}
                     >
                         Token Ujian ({examsList.length})
+                    </button>
+                    <button
+                        className={activeTab === 'banksoal' ? 'active' : ''}
+                        onClick={() => setActiveTab('banksoal')}
+                    >
+                        Import &amp; Bank Soal ({bankSoal.length})
                     </button>
                     <button
                         className={activeTab === 'results' ? 'active' : ''}
@@ -1898,7 +2168,348 @@ function AdminDashboard({
                         </div>
                     )}
 
-                    {/* === TAB 6: RIWAYAT NILAI PER MATA PELAJARAN & PER KELAS === */}
+                    {/* === TAB 6: IMPORT & BANK SOAL (SEPERTI GURU DASHBOARD) === */}
+                    {activeTab === 'banksoal' && (
+                        <div>
+                            <div className="admin-toolbar">
+                                <div className="toolbar-group">
+                                    <select
+                                        value={selectedSubject}
+                                        onChange={(e) => {
+                                            setSelectedSubject(e.target.value);
+                                            setEditingQuestion(null);
+                                        }}
+                                        style={{ maxWidth: '280px' }}
+                                    >
+                                        {renderSubjectOptions()}
+                                    </select>
+
+                                    <select
+                                        value={selectedGrade}
+                                        onChange={(e) => {
+                                            setSelectedGrade(parseInt(e.target.value, 10));
+                                            setEditingQuestion(null);
+                                        }}
+                                        style={{ maxWidth: '150px' }}
+                                    >
+                                        {GRADES.map(g => (
+                                            <option key={g} value={g}>Kelas {g}</option>
+                                        ))}
+                                    </select>
+
+                                    <button
+                                        type="button"
+                                        onClick={handleDownloadSoalTemplate}
+                                        className="admin-btn btn-secondary"
+                                    >
+                                        Unduh Template Excel
+                                    </button>
+
+                                    <label htmlFor="admin-upload-soal-excel" className="admin-btn btn-info">
+                                        Import Soal Excel
+                                    </label>
+                                    <input
+                                        id="admin-upload-soal-excel"
+                                        type="file"
+                                        accept=".xlsx, .xls, .csv"
+                                        onChange={handleUploadSoalExcel}
+                                        style={{ display: 'none' }}
+                                    />
+                                </div>
+
+                                {filteredQuestions.length > 0 && (
+                                    <button
+                                        type="button"
+                                        className="delete-btn"
+                                        onClick={handleDeleteAllFilteredQuestions}
+                                    >
+                                        Hapus Semua Soal Ini ({filteredQuestions.length})
+                                    </button>
+                                )}
+                            </div>
+
+                            {editingQuestion ? (
+                                <div className="admin-card-box">
+                                    <h4>Edit Soal #{editingQuestion.id}</h4>
+                                    <form onSubmit={handleSaveEdit}>
+                                        <div className="form-field">
+                                            <label>Teks Pertanyaan</label>
+                                            <textarea
+                                                rows="3"
+                                                placeholder="Tulis teks pertanyaan (mendukung huruf Latin & Arab)..."
+                                                dir={isArabicText(editingQuestion.text) ? 'rtl' : 'ltr'}
+                                                value={editingQuestion.text}
+                                                onChange={(e) =>
+                                                    setEditingQuestion({ ...editingQuestion, text: e.target.value })
+                                                }
+                                                required
+                                            />
+                                        </div>
+
+                                        <div className="form-field" style={{ marginTop: '10px' }}>
+                                            <label>URL Gambar Soal (Opsional)</label>
+                                            <input
+                                                type="url"
+                                                placeholder="https://.../gambar.jpg"
+                                                value={editingQuestion.imageUrl || ''}
+                                                onChange={(e) =>
+                                                    setEditingQuestion({ ...editingQuestion, imageUrl: e.target.value })
+                                                }
+                                            />
+                                        </div>
+
+                                        <div className="form-grid-4" style={{ marginTop: '12px' }}>
+                                            {LABELS.map((label, idx) => (
+                                                <div className="form-field" key={label}>
+                                                    <label>Pilihan {label}</label>
+                                                    <input
+                                                        type="text"
+                                                        placeholder={`Pilihan ${label}`}
+                                                        dir={isArabicText(editingQuestion.options[idx]) ? 'rtl' : 'ltr'}
+                                                        value={editingQuestion.options[idx] || ''}
+                                                        onChange={(e) => {
+                                                            const updatedOpts = [...editingQuestion.options];
+                                                            updatedOpts[idx] = e.target.value;
+                                                            setEditingQuestion({
+                                                                ...editingQuestion,
+                                                                options: updatedOpts,
+                                                            });
+                                                        }}
+                                                        required
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
+
+                                        <div className="form-grid-3" style={{ marginTop: '12px' }}>
+                                            <div className="form-field">
+                                                <label>Kunci Jawaban</label>
+                                                <select
+                                                    value={editingQuestion.key}
+                                                    onChange={(e) =>
+                                                        setEditingQuestion({ ...editingQuestion, key: e.target.value })
+                                                    }
+                                                >
+                                                    {LABELS.map(lbl => (
+                                                        <option key={lbl} value={lbl}>Kunci Jawaban: {lbl}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+
+                                            <div className="form-field">
+                                                <label>Bobot Poin</label>
+                                                <input
+                                                    type="number"
+                                                    min="1"
+                                                    max="100"
+                                                    value={editingQuestion.weight}
+                                                    onChange={(e) =>
+                                                        setEditingQuestion({ ...editingQuestion, weight: e.target.value })
+                                                    }
+                                                    required
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="form-actions-row">
+                                            <button type="submit" className="admin-btn btn-primary">
+                                                Simpan Perubahan
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="admin-btn btn-secondary"
+                                                onClick={() => setEditingQuestion(null)}
+                                            >
+                                                Batal
+                                            </button>
+                                        </div>
+                                    </form>
+                                </div>
+                            ) : (
+                                <div className="admin-card-box">
+                                    <h4>Tambah Soal Baru ({selectedSubject} - Kelas {selectedGrade})</h4>
+                                    <form onSubmit={handleAddQuestionSubmit}>
+                                        <div className="form-field">
+                                            <label>Teks Pertanyaan</label>
+                                            <textarea
+                                                rows="3"
+                                                placeholder="Tulis pertanyaan di sini (mendukung teks Arab & Latin)..."
+                                                dir={isArabicText(newQuestion.text) ? 'rtl' : 'ltr'}
+                                                value={newQuestion.text}
+                                                onChange={(e) =>
+                                                    setNewQuestion({ ...newQuestion, text: e.target.value })
+                                                }
+                                                required
+                                            />
+                                        </div>
+
+                                        <div className="form-field" style={{ marginTop: '10px' }}>
+                                            <label>URL Gambar Soal (Opsional)</label>
+                                            <input
+                                                type="url"
+                                                placeholder="https://.../gambar.jpg"
+                                                value={newQuestion.imageUrl}
+                                                onChange={(e) =>
+                                                    setNewQuestion({ ...newQuestion, imageUrl: e.target.value })
+                                                }
+                                            />
+                                        </div>
+
+                                        <div className="form-grid-4" style={{ marginTop: '12px' }}>
+                                            {LABELS.map((label, idx) => (
+                                                <div className="form-field" key={label}>
+                                                    <label>Pilihan {label}</label>
+                                                    <input
+                                                        type="text"
+                                                        placeholder={`Pilihan ${label}`}
+                                                        dir={isArabicText(newQuestion.options[idx]) ? 'rtl' : 'ltr'}
+                                                        value={newQuestion.options[idx]}
+                                                        onChange={(e) => {
+                                                            const updatedOpts = [...newQuestion.options];
+                                                            updatedOpts[idx] = e.target.value;
+                                                            setNewQuestion({ ...newQuestion, options: updatedOpts });
+                                                        }}
+                                                        required
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
+
+                                        <div className="form-grid-3" style={{ marginTop: '12px' }}>
+                                            <div className="form-field">
+                                                <label>Kunci Jawaban</label>
+                                                <select
+                                                    value={newQuestion.key}
+                                                    onChange={(e) =>
+                                                        setNewQuestion({ ...newQuestion, key: e.target.value })
+                                                    }
+                                                >
+                                                    {LABELS.map(lbl => (
+                                                        <option key={lbl} value={lbl}>Kunci Jawaban: {lbl}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+
+                                            <div className="form-field">
+                                                <label>Bobot Poin</label>
+                                                <input
+                                                    type="number"
+                                                    min="1"
+                                                    max="100"
+                                                    value={newQuestion.weight}
+                                                    onChange={(e) =>
+                                                        setNewQuestion({ ...newQuestion, weight: e.target.value })
+                                                    }
+                                                    required
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="form-actions-row">
+                                            <button type="submit" className="admin-btn btn-primary">
+                                                + Simpan ke Bank Soal
+                                            </button>
+                                        </div>
+                                    </form>
+                                </div>
+                            )}
+
+                            <div className="table-responsive" style={{ marginTop: '20px' }}>
+                                <table className="admin-data-table">
+                                    <thead>
+                                        <tr>
+                                            <th style={{ width: '55px' }}>No.</th>
+                                            <th>Pertanyaan</th>
+                                            <th>Pilihan Jawaban</th>
+                                            <th style={{ width: '75px' }}>Kunci</th>
+                                            <th style={{ width: '75px' }}>Bobot</th>
+                                            <th style={{ width: '150px' }}>Aksi</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {filteredQuestions.map((soal, idx) => {
+                                            const opts = normalizeOptions(soal.options);
+                                            const arabicQuestion = isArabicText(soal.text);
+
+                                            return (
+                                                <tr key={soal.id}>
+                                                    <td>{idx + 1}</td>
+                                                    <td
+                                                        dir={arabicQuestion ? 'rtl' : 'ltr'}
+                                                        style={{
+                                                            fontSize: arabicQuestion ? '1.2rem' : 'inherit',
+                                                            lineHeight: arabicQuestion ? '1.8' : 'inherit',
+                                                        }}
+                                                    >
+                                                        <div>{soal.text}</div>
+                                                        {soal.imageUrl && (
+                                                            <img
+                                                                src={soal.imageUrl}
+                                                                alt="Lampiran Soal"
+                                                                style={{
+                                                                    maxHeight: '100px',
+                                                                    marginTop: '8px',
+                                                                    borderRadius: '6px',
+                                                                }}
+                                                            />
+                                                        )}
+                                                    </td>
+                                                    <td>
+                                                        <ul style={{ margin: 0, paddingLeft: '18px' }}>
+                                                            {opts.map((opt, optIdx) => {
+                                                                const lbl = LABELS[optIdx];
+                                                                const isKey = soal.key === lbl;
+                                                                return (
+                                                                    <li
+                                                                        key={lbl}
+                                                                        dir={isArabicText(opt) ? 'rtl' : 'ltr'}
+                                                                        style={{
+                                                                            fontWeight: isKey ? 700 : 400,
+                                                                            color: isKey ? '#16a34a' : 'inherit',
+                                                                        }}
+                                                                    >
+                                                                        <strong>{lbl}.</strong> {opt}
+                                                                    </li>
+                                                                );
+                                                            })}
+                                                        </ul>
+                                                    </td>
+                                                    <td><strong>{soal.key}</strong></td>
+                                                    <td>{soal.weight}</td>
+                                                    <td>
+                                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                                            <button
+                                                                type="button"
+                                                                className="admin-btn btn-secondary"
+                                                                style={{ padding: '6px 9px', fontSize: '0.78rem' }}
+                                                                onClick={() => handleStartEdit(soal)}
+                                                            >
+                                                                Edit
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="delete-btn"
+                                                                onClick={() => handleDeleteSingleQuestion(soal.id)}
+                                                            >
+                                                                Hapus
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                            {filteredQuestions.length === 0 && (
+                                <p className="empty-state-msg">
+                                    Belum ada soal untuk {selectedSubject} Kelas {selectedGrade}.
+                                </p>
+                            )}
+                        </div>
+                    )}
+
+                    {/* === TAB 7: RIWAYAT NILAI PER MATA PELAJARAN & PER KELAS === */}
                     {activeTab === 'results' && (
                         <div>
                             <div className="admin-filter-bar" style={{ alignItems: 'center' }}>
