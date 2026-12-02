@@ -882,6 +882,11 @@ function App() {
                     showToast={showToast}
                     bankSoal={bankSoal}
                     onUpdateQuestions={handleUpdateQuestions}
+                    onAddSoal={handleAddSoal}
+                    onBulkAddSoal={handleBulkAddSoal}
+                    onEditSoal={handleEditSoal}
+                    onDeleteSoal={handleDeleteSoal}
+                    onDeleteAllSoal={handleDeleteAllSoalByFilter}
                     subjectAssignments={subjectAssignments}
                     onUpdateAssignments={handleUpdateAssignments}
                     examsList={examsList}
