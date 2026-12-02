@@ -1,5 +1,5 @@
 // src/components/AdminDashboard.js
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import { SUBJECT_GROUPS, ALL_SUBJECTS, GRADES } from '../constants/subjects';
 import { generateExamToken, normalizeToken } from '../utils/tokenUtils';
@@ -62,6 +62,14 @@ const generateUniquePassword = (length = 6) => {
 const getEffectiveExamToken = (exam) =>
     normalizeToken(exam?.examToken || exam?.token || '');
 
+const escapeHtml = (value) =>
+    String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
 function AdminDashboard({
     user,
     onLogout,
@@ -79,12 +87,21 @@ function AdminDashboard({
     onDeleteExam,
     onResetExamToken,
     completedExams = [],
+    allCompletedExams = null,
+    onViewDetail,
+    onResetStudentExam,
     onRestoreBackup,
 }) {
     const [activeTab, setActiveTab] = useState('students');
     const [gradeFilter, setGradeFilter] = useState('all');
     const [searchQuery, setSearchQuery] = useState('');
     const [teacherSearchQuery, setTeacherSearchQuery] = useState('');
+
+    // State filter Riwayat Nilai per Mata Pelajaran, per Kelas & Pencarian
+    const [resultFilterSubject, setResultFilterSubject] = useState('all');
+    const [resultFilterGrade, setResultFilterGrade] = useState('all');
+    const [resultSearchQuery, setResultSearchQuery] = useState('');
+    const [resettingRowKey, setResettingRowKey] = useState(null);
 
     // Form buat jadwal asesmen baru di Dashboard Admin
     const [examForm, setExamForm] = useState({
@@ -124,6 +141,13 @@ function AdminDashboard({
         grade: 7,
     });
 
+    const effectiveCompletedExams = useMemo(() => {
+        if (Array.isArray(allCompletedExams) && allCompletedExams.length > 0) {
+            return allCompletedExams;
+        }
+        return Array.isArray(completedExams) ? completedExams : [];
+    }, [allCompletedExams, completedExams]);
+
     const studentsList = allUsers.filter(u => u.role === 'siswa');
     const teachersList = allUsers.filter(u => u.role === 'guru');
 
@@ -151,6 +175,22 @@ function AdminDashboard({
             tokenText.includes(q);
         return matchesGrade && matchesSearch;
     });
+
+    // Riwayat nilai siswa terfilter per mata pelajaran, per kelas, dan pencarian
+    const filteredResults = useMemo(() => {
+        const q = resultSearchQuery.trim().toLowerCase();
+        return effectiveCompletedExams.filter(res => {
+            const matchesSub = resultFilterSubject === 'all' || res.subject === resultFilterSubject;
+            const matchesGrade =
+                resultFilterGrade === 'all' || Number(res.grade) === Number(resultFilterGrade);
+            const matchesQuery =
+                !q ||
+                String(res.studentName || '').toLowerCase().includes(q) ||
+                String(res.name || '').toLowerCase().includes(q) ||
+                String(res.subject || '').toLowerCase().includes(q);
+            return matchesSub && matchesGrade && matchesQuery;
+        });
+    }, [effectiveCompletedExams, resultFilterSubject, resultFilterGrade, resultSearchQuery]);
 
     const renderSubjectOptions = () =>
         SUBJECT_GROUPS.map(grp => (
@@ -317,13 +357,129 @@ function AdminDashboard({
         commitExamsUpdate(updated, `Jadwal "${exam.name}" dihapus.`);
     };
 
+    // --- RESET UJIAN SISWA (JIKA PROP TERSEDIA) ---
+    const handleResetStudentExamClick = async (result, rowKey) => {
+        if (typeof onResetStudentExam !== 'function' || resettingRowKey === rowKey) return;
+
+        const confirmed = window.confirm(
+            `Reset status asesmen "${result.name}" milik ${result.studentName}? Nilai sebelumnya akan dihapus dan siswa dapat mengerjakan ulang.`
+        );
+        if (!confirmed) return;
+
+        setResettingRowKey(rowKey);
+        try {
+            await onResetStudentExam(result.examId, result.studentName);
+        } finally {
+            setResettingRowKey(null);
+        }
+    };
+
+    // --- EXPORT REKAP NILAI KE EXCEL (.xls) SEPERTI GURU DASHBOARD ---
+    const handleExportResultsExcel = () => {
+        if (filteredResults.length === 0) {
+            showToast('Belum ada data nilai siswa untuk diekspor.', 'warning');
+            return;
+        }
+
+        const tableRowsHtml = filteredResults
+            .map((res, idx) => {
+                const matchedExam = examsList.find(e => e.id === res.examId);
+                const kkm = matchedExam?.kkm || 75;
+                const isRemedi = Number(res.score) < kkm;
+                const status = isRemedi ? 'REMEDI' : 'TUNTAS';
+
+                const rowBg = isRemedi ? '#FEE2E2' : '#FFFFFF';
+                const textColor = isRemedi ? '#B91C1C' : '#111827';
+                const statusBg = isRemedi ? '#FCA5A5' : '#DCFCE7';
+                const statusColor = isRemedi ? '#991B1B' : '#166534';
+
+                return `
+                    <tr style="background-color:${rowBg}; color:${textColor};">
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; text-align:center;">${idx + 1}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; font-weight:${isRemedi ? '700' : '400'};">${escapeHtml(res.studentName)}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; text-align:center;">${escapeHtml(res.grade)}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px;">${escapeHtml(res.subject)}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; text-align:center; font-weight:700;">${escapeHtml(res.score)}</td>
+                        <td style="border:1px solid #CBD5E1; padding:6px 10px; text-align:center; font-weight:700; background-color:${statusBg}; color:${statusColor};">${status}</td>
+                    </tr>
+                `;
+            })
+            .join('');
+
+        const excelHtml = `
+            <html xmlns:o="urn:schemas-microsoft-com:office:office"
+                  xmlns:x="urn:schemas-microsoft-com:office:excel"
+                  xmlns="http://www.w3.org/TR/REC-html40">
+            <head>
+                <meta charset="UTF-8" />
+                <!--[if gte mso 9]>
+                <xml>
+                    <x:ExcelWorkbook>
+                        <x:ExcelWorksheets>
+                            <x:ExcelWorksheet>
+                                <x:Name>Rekap Nilai Siswa</x:Name>
+                                <x:WorksheetOptions>
+                                    <x:DisplayGridlines/>
+                                </x:WorksheetOptions>
+                            </x:ExcelWorksheet>
+                        </x:ExcelWorksheets>
+                    </x:ExcelWorkbook>
+                </xml>
+                <![endif]-->
+                <style>
+                    table { border-collapse: collapse; font-family: Calibri, Arial, sans-serif; font-size: 11pt; }
+                    th { background-color: #1E293B; color: #FFFFFF; font-weight: 700; border: 1px solid #CBD5E1; padding: 8px 12px; text-align: center; }
+                </style>
+            </head>
+            <body>
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width:45px;">No</th>
+                            <th style="width:240px;">Nama Siswa</th>
+                            <th style="width:70px;">Kelas</th>
+                            <th style="width:210px;">Mapel</th>
+                            <th style="width:100px;">Nilai Akhir</th>
+                            <th style="width:110px;">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${tableRowsHtml}
+                    </tbody>
+                </table>
+            </body>
+            </html>
+        `;
+
+        const subjectLabel = resultFilterSubject === 'all'
+            ? 'Semua_Mapel'
+            : String(resultFilterSubject).replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const gradeLabel = resultFilterGrade === 'all'
+            ? 'Semua_Kelas'
+            : `Kelas_${resultFilterGrade}`;
+
+        const blob = new Blob(['\ufeff', excelHtml], {
+            type: 'application/vnd.ms-excel;charset=utf-8;',
+        });
+        const downloadUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = `Rekap_Nilai_${subjectLabel}_${gradeLabel}_${new Date().toISOString().slice(0, 10)}.xls`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(downloadUrl);
+
+        showToast('Rekap Nilai Siswa berhasil diekspor (Status Remedi ditandai merah)!', 'success');
+    };
+
     // --- BACKUP & RESTORE JSON ---
     const handleExportJsonBackup = () => {
         const backupData = {
             exportedAt: new Date().toISOString(),
             users: allUsers,
             examsList,
-            completedExams,
+            completedExams: effectiveCompletedExams,
             bankSoal,
             subjectAssignments,
         };
@@ -822,7 +978,7 @@ function AdminDashboard({
                     <div>
                         <h2>Dashboard Administrator</h2>
                         <p className="header-subtitle">
-                            Manajemen Akun Siswa, Guru, Pengampu Mapel &amp; Jadwal Asesmen
+                            Manajemen Akun Siswa, Guru, Pengampu Mapel, Jadwal Asesmen &amp; Riwayat Nilai
                         </p>
                     </div>
                     <div className="user-info">
@@ -918,6 +1074,12 @@ function AdminDashboard({
                         onClick={() => setActiveTab('tokens')}
                     >
                         Token Ujian ({examsList.length})
+                    </button>
+                    <button
+                        className={activeTab === 'results' ? 'active' : ''}
+                        onClick={() => setActiveTab('results')}
+                    >
+                        Riwayat Nilai ({filteredResults.length})
                     </button>
                 </div>
 
@@ -1732,6 +1894,163 @@ function AdminDashboard({
                             </div>
                             {examsList.length === 0 && (
                                 <p className="empty-state-msg">Belum ada jadwal ujian yang tersedia.</p>
+                            )}
+                        </div>
+                    )}
+
+                    {/* === TAB 6: RIWAYAT NILAI PER MATA PELAJARAN & PER KELAS === */}
+                    {activeTab === 'results' && (
+                        <div>
+                            <div className="admin-filter-bar" style={{ alignItems: 'center' }}>
+                                <select
+                                    value={resultFilterSubject}
+                                    onChange={(e) => setResultFilterSubject(e.target.value)}
+                                    style={{ maxWidth: '260px' }}
+                                >
+                                    <option value="all">Semua Mata Pelajaran</option>
+                                    {renderSubjectOptions()}
+                                </select>
+
+                                <select
+                                    value={resultFilterGrade}
+                                    onChange={(e) => setResultFilterGrade(e.target.value)}
+                                    style={{ maxWidth: '165px' }}
+                                >
+                                    <option value="all">Semua Kelas</option>
+                                    {GRADES.map(g => (
+                                        <option key={g} value={g}>
+                                            Kelas {g}
+                                        </option>
+                                    ))}
+                                </select>
+
+                                <input
+                                    type="text"
+                                    placeholder="Cari nama siswa, ujian, atau mapel..."
+                                    value={resultSearchQuery}
+                                    onChange={(e) => setResultSearchQuery(e.target.value)}
+                                />
+
+                                <button
+                                    type="button"
+                                    onClick={handleExportResultsExcel}
+                                    className="admin-btn btn-success"
+                                >
+                                    Export Rekap Nilai (.xls)
+                                </button>
+                            </div>
+
+                            <div className="table-responsive">
+                                <table className="admin-data-table">
+                                    <thead>
+                                        <tr>
+                                            <th style={{ width: '55px' }}>No.</th>
+                                            <th>Nama Siswa</th>
+                                            <th style={{ width: '105px' }}>Kelas</th>
+                                            <th>Asesmen &amp; Mapel</th>
+                                            <th style={{ width: '90px' }}>Nilai</th>
+                                            <th style={{ width: '130px' }}>Status KKM</th>
+                                            <th style={{ width: '125px' }}>Pelanggaran</th>
+                                            {(typeof onViewDetail === 'function' || typeof onResetStudentExam === 'function') && (
+                                                <th style={{ width: '190px' }}>Aksi</th>
+                                            )}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {filteredResults.map((result, idx) => {
+                                            const matchedExam = examsList.find(e => e.id === result.examId);
+                                            const kkm = matchedExam?.kkm || 75;
+                                            const isPassed = Number(result.score) >= kkm;
+                                            const rowKey = `${result.examId}-${result.studentName}-${idx}`;
+                                            const isResetting = resettingRowKey === rowKey;
+
+                                            return (
+                                                <tr key={rowKey}>
+                                                    <td>{idx + 1}</td>
+                                                    <td>
+                                                        <strong>{result.studentName}</strong>
+                                                        {result.date && (
+                                                            <div style={{ fontSize: '0.78rem', opacity: 0.78 }}>
+                                                                {result.date}
+                                                            </div>
+                                                        )}
+                                                    </td>
+                                                    <td>
+                                                        <span className="grade-badge">Kelas {result.grade}</span>
+                                                    </td>
+                                                    <td>
+                                                        <div><strong>{result.name}</strong></div>
+                                                        <small style={{ opacity: 0.82 }}>{result.subject}</small>
+                                                    </td>
+                                                    <td>
+                                                        <strong
+                                                            style={{
+                                                                fontSize: '1.05rem',
+                                                                color: isPassed ? '#16a34a' : '#dc2626',
+                                                            }}
+                                                        >
+                                                            {result.score}
+                                                        </strong>
+                                                    </td>
+                                                    <td>
+                                                        <span
+                                                            style={{
+                                                                padding: '4px 10px',
+                                                                borderRadius: '999px',
+                                                                fontSize: '0.78rem',
+                                                                fontWeight: 700,
+                                                                background: isPassed
+                                                                    ? 'rgba(22, 163, 74, 0.15)'
+                                                                    : 'rgba(220, 38, 38, 0.15)',
+                                                                color: isPassed ? '#16a34a' : '#dc2626',
+                                                            }}
+                                                        >
+                                                            {isPassed ? `Tuntas (≥${kkm})` : `Remidi (<${kkm})`}
+                                                        </span>
+                                                    </td>
+                                                    <td>
+                                                        <strong
+                                                            style={{
+                                                                color: (result.violationCount || 0) > 0 ? '#dc2626' : '#16a34a',
+                                                            }}
+                                                        >
+                                                            {result.violationCount || 0}x
+                                                        </strong>
+                                                    </td>
+                                                    {(typeof onViewDetail === 'function' || typeof onResetStudentExam === 'function') && (
+                                                        <td>
+                                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                                                {typeof onViewDetail === 'function' && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="admin-btn btn-info"
+                                                                        style={{ padding: '6px 9px', fontSize: '0.78rem' }}
+                                                                        onClick={() => onViewDetail(result)}
+                                                                    >
+                                                                        Detail
+                                                                    </button>
+                                                                )}
+                                                                {typeof onResetStudentExam === 'function' && (
+                                                                    <button
+                                                                        type="button"
+                                                                        className="delete-btn"
+                                                                        disabled={isResetting}
+                                                                        onClick={() => handleResetStudentExamClick(result, rowKey)}
+                                                                    >
+                                                                        {isResetting ? 'Mereset...' : 'Reset'}
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </td>
+                                                    )}
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                            {filteredResults.length === 0 && (
+                                <p className="empty-state-msg">Belum ada riwayat nilai siswa yang sesuai dengan filter.</p>
                             )}
                         </div>
                     )}
