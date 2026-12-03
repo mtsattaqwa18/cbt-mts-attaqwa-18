@@ -1,3 +1,4 @@
+// src/App.js
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ref, onValue, set } from 'firebase/database';
 import { db } from './firebase';
@@ -13,6 +14,7 @@ import './App.css';
 // --- KONSTANTA SESI LOKAL PERANGKAT ---
 const LOCAL_STORAGE_KEY_USER = 'ujianOnline_currentUser';
 const LOCAL_STORAGE_KEY_THEME = 'ujianOnline_theme';
+const LOCAL_STORAGE_KEY_PENDING_RESULTS = 'ujianOnline_pendingResults';
 const TOAST_TIMEOUT = 5000;
 
 export const generateExamToken = (length = 6) => {
@@ -133,15 +135,24 @@ const migrateSubjectName = (sub) => {
 
 const normalizeBankSoal = (list) => {
     if (!Array.isArray(list)) return [];
-    return list.filter(Boolean).map((q, idx) => ({
-        ...q,
-        id: Math.floor(Number(q.id)) || Date.now() + idx,
-        imageUrl: q.imageUrl || '',
-        subject: migrateSubjectName(q.subject),
-        options: Array.isArray(q.options)
-            ? q.options
-            : ['A', 'B', 'C', 'D'].map(k => (q.options && q.options[k]) || ''),
-    }));
+    const seenIds = new Set();
+    return list.filter(Boolean).map((q, idx) => {
+        let safeId = Math.floor(Number(q.id)) || Date.now() + idx;
+        while (seenIds.has(safeId)) {
+            safeId += 1;
+        }
+        seenIds.add(safeId);
+
+        return {
+            ...q,
+            id: safeId,
+            imageUrl: q.imageUrl || '',
+            subject: migrateSubjectName(q.subject),
+            options: Array.isArray(q.options)
+                ? q.options
+                : ['A', 'B', 'C', 'D'].map(k => (q.options && q.options[k]) || ''),
+        };
+    });
 };
 
 const normalizeExamsList = (list) => {
@@ -182,6 +193,8 @@ const normalizeCompletedItem = (item) => {
         ...item,
         examId: item.examId,
         name: item.name || 'Asesmen',
+        studentId: item.studentId ?? null,
+        studentUsername: item.studentUsername ? String(item.studentUsername).trim().toLowerCase() : null,
         studentName: String(item.studentName || '').trim(),
         subject: migrateSubjectName(item.subject || ''),
         grade: Number(item.grade) || 0,
@@ -192,8 +205,12 @@ const normalizeCompletedItem = (item) => {
     };
 };
 
-const getStudentResultKey = (examId, studentName) =>
-    `${String(examId ?? '').trim()}__${String(studentName || '').trim().toLowerCase()}`;
+const getStudentResultKey = (examId, studentName, studentUsername = null) => {
+    const identity = studentUsername
+        ? String(studentUsername).trim().toLowerCase()
+        : String(studentName || '').trim().toLowerCase();
+    return `${String(examId ?? '').trim()}__${identity}`;
+};
 
 const mergeCompletedExams = (existingList, incomingList, deletedKeysSet = null) => {
     const map = new Map();
@@ -202,8 +219,9 @@ const mergeCompletedExams = (existingList, incomingList, deletedKeysSet = null) 
     const putItem = (raw) => {
         const item = normalizeCompletedItem(raw);
         if (!item || !item.studentName) return;
-        const key = getStudentResultKey(item.examId, item.studentName);
-        if (deleted.has(key)) return;
+        const key = getStudentResultKey(item.examId, item.studentName, item.studentUsername);
+        const legacyKey = getStudentResultKey(item.examId, item.studentName);
+        if (deleted.has(key) || deleted.has(legacyKey)) return;
 
         const prev = map.get(key);
         if (!prev) {
@@ -248,7 +266,9 @@ function App() {
 
     // State Tersinkronisasi dengan Firebase Realtime Database
     const [examsList, setExamsList] = useState([]);
-    const [completedExams, setCompletedExams] = useState([]);
+    const [completedExams, setCompletedExams] = useState(() =>
+        loadLocalSession(LOCAL_STORAGE_KEY_PENDING_RESULTS, [])
+    );
     const [bankSoal, setBankSoal] = useState([]);
     const [allUsers, setAllUsers] = useState([]);
     const [subjectAssignments, setSubjectAssignments] = useState([]);
@@ -384,18 +404,34 @@ function App() {
                         setSubjectAssignments(loadedAssignments);
 
                         const deletedSet = recentlyResetKeysRef.current;
+                        const pendingLocal = loadLocalSession(LOCAL_STORAGE_KEY_PENDING_RESULTS, []);
+
                         const sanitizedServerCompleted = loadedCompleted.filter((item) => {
                             if (!item) return false;
-                            const k = getStudentResultKey(item.examId, item.studentName);
-                            return !deletedSet.has(k);
+                            const k = getStudentResultKey(item.examId, item.studentName, item.studentUsername);
+                            const legacyK = getStudentResultKey(item.examId, item.studentName);
+                            return !deletedSet.has(k) && !deletedSet.has(legacyK);
                         });
 
                         setCompletedExams(prev => {
-                            const filteredPrev = prev.filter((item) => {
-                                const k = getStudentResultKey(item.examId, item.studentName);
-                                return !deletedSet.has(k);
+                            const combinedLocal = mergeCompletedExams(prev, pendingLocal, deletedSet);
+                            const filteredPrev = combinedLocal.filter((item) => {
+                                const k = getStudentResultKey(item.examId, item.studentName, item.studentUsername);
+                                const legacyK = getStudentResultKey(item.examId, item.studentName);
+                                return !deletedSet.has(k) && !deletedSet.has(legacyK);
                             });
-                            return mergeCompletedExams(filteredPrev, sanitizedServerCompleted, deletedSet);
+                            const merged = mergeCompletedExams(filteredPrev, sanitizedServerCompleted, deletedSet);
+
+                            // Jika ada hasil ujian tertunda di localStorage yang belum ada di server, kirim ulang otomatis
+                            if (pendingLocal.length > 0 && merged.length > sanitizedServerCompleted.length) {
+                                syncToFirebase('completedExams', merged)
+                                    .then(() => localStorage.removeItem(LOCAL_STORAGE_KEY_PENDING_RESULTS))
+                                    .catch(() => {});
+                            } else if (pendingLocal.length > 0) {
+                                localStorage.removeItem(LOCAL_STORAGE_KEY_PENDING_RESULTS);
+                            }
+
+                            return merged;
                         });
                     }
 
@@ -422,7 +458,7 @@ function App() {
             setSubjectAssignments(initialAssignments);
             setIsDbLoading(false);
         }
-    }, []);
+    }, [syncToFirebase]);
 
     useEffect(() => {
         document.documentElement.setAttribute('data-theme', theme);
@@ -511,11 +547,19 @@ function App() {
     const handleRestoreBackup = (backupPayload) => {
         const restoredUsers = Array.isArray(backupPayload.users) ? backupPayload.users : allUsers;
         const restoredExams = normalizeExamsList(backupPayload.examsList || []);
-        const restoredCompleted = Array.isArray(backupPayload.completedExams) ? backupPayload.completedExams : [];
+        const restoredCompleted = (Array.isArray(backupPayload.completedExams) ? backupPayload.completedExams : [])
+            .map(normalizeCompletedItem)
+            .filter(Boolean);
         const restoredSoal = normalizeBankSoal(backupPayload.bankSoal || []);
         const restoredAssignments = Array.isArray(backupPayload.subjectAssignments)
             ? backupPayload.subjectAssignments
             : [];
+
+        // Bersihkan daftar kunci reset sementara sebelum restore
+        recentlyResetKeysRef.current.clear();
+        resetTimersRef.current.forEach(timerId => clearTimeout(timerId));
+        resetTimersRef.current.clear();
+        localStorage.removeItem(LOCAL_STORAGE_KEY_PENDING_RESULTS);
 
         const fullData = {
             users: restoredUsers,
@@ -527,7 +571,8 @@ function App() {
 
         set(ref(db, 'cbt_data'), fullData)
             .then(() => {
-                setCompletedExams(restoredCompleted.map(normalizeCompletedItem).filter(Boolean));
+                completedExamsRef.current = restoredCompleted;
+                setCompletedExams(restoredCompleted);
                 showToast('Seluruh data berhasil dipulihkan ke Firebase!', 'success');
             })
             .catch(() => {
@@ -607,7 +652,10 @@ function App() {
 
         const removedKeys = currentCompleted
             .filter(exam => String(exam.examId) === String(examIdToDelete))
-            .map(exam => getStudentResultKey(exam.examId, exam.studentName));
+            .flatMap(exam => [
+                getStudentResultKey(exam.examId, exam.studentName, exam.studentUsername),
+                getStudentResultKey(exam.examId, exam.studentName),
+            ]);
 
         markKeysAsDeletedTemporarily(removedKeys);
 
@@ -625,29 +673,32 @@ function App() {
         showToast(`Ujian "${examName}" berhasil dihapus beserta semua hasil siswa.`, 'error');
     };
 
-    const handleResetStudentExam = useCallback(async (examId, studentName) => {
+    const handleResetStudentExam = useCallback(async (examId, studentName, studentUsername = null) => {
         const targetStudent = String(studentName || '').trim().toLowerCase();
-        const targetKey = getStudentResultKey(examId, studentName);
+        const targetUser = studentUsername ? String(studentUsername).trim().toLowerCase() : null;
+        const targetKey = getStudentResultKey(examId, studentName, studentUsername);
+        const legacyKey = getStudentResultKey(examId, studentName);
         const currentList = completedExamsRef.current || [];
 
-        const matchedKeys = currentList
-            .filter(
-                item =>
-                    String(item.examId) === String(examId) &&
-                    String(item.studentName || '').trim().toLowerCase() === targetStudent
-            )
-            .map(item => getStudentResultKey(item.examId, item.studentName));
+        const isSameStudent = (item) => {
+            if (String(item.examId) !== String(examId)) return false;
+            if (targetUser && item.studentUsername) {
+                return String(item.studentUsername).trim().toLowerCase() === targetUser;
+            }
+            return String(item.studentName || '').trim().toLowerCase() === targetStudent;
+        };
 
-        const keysToMark = matchedKeys.length > 0 ? matchedKeys : [targetKey];
+        const matchedKeys = currentList
+            .filter(isSameStudent)
+            .flatMap(item => [
+                getStudentResultKey(item.examId, item.studentName, item.studentUsername),
+                getStudentResultKey(item.examId, item.studentName),
+            ]);
+
+        const keysToMark = matchedKeys.length > 0 ? matchedKeys : [targetKey, legacyKey];
         markKeysAsDeletedTemporarily(keysToMark);
 
-        const updatedCompleted = currentList.filter(
-            item =>
-                !(
-                    String(item.examId) === String(examId) &&
-                    String(item.studentName || '').trim().toLowerCase() === targetStudent
-                )
-        );
+        const updatedCompleted = currentList.filter(item => !isSameStudent(item));
 
         completedExamsRef.current = updatedCompleted;
         setCompletedExams(updatedCompleted);
@@ -735,12 +786,16 @@ function App() {
     // --- HANDLER UJIAN SISWA ---
     const handleStartExam = (exam) => {
         const activeStudentName = String(currentUser?.name || '').trim().toLowerCase();
+        const activeStudentUser = String(currentUser?.username || '').trim().toLowerCase();
         const currentList = completedExamsRef.current || completedExams;
-        const hasCompleted = currentList.some(
-            e =>
-                String(e.examId) === String(exam.id) &&
-                String(e.studentName || '').trim().toLowerCase() === activeStudentName
-        );
+
+        const hasCompleted = currentList.some(e => {
+            if (String(e.examId) !== String(exam.id)) return false;
+            if (e.studentUsername && activeStudentUser) {
+                return String(e.studentUsername).trim().toLowerCase() === activeStudentUser;
+            }
+            return String(e.studentName || '').trim().toLowerCase() === activeStudentName;
+        });
 
         if (hasCompleted) {
             showToast("Anda sudah menyelesaikan asesmen ini. Tidak dapat mengulang.", 'warning');
@@ -769,15 +824,19 @@ function App() {
         if (!userObj || !examObj) return;
 
         const studentNameClean = String(userObj.name || '').trim();
-        const resultKey = getStudentResultKey(examObj.id, studentNameClean);
-        clearDeletedKeysMark([resultKey]);
+        const studentUsernameClean = String(userObj.username || '').trim().toLowerCase();
+        const resultKey = getStudentResultKey(examObj.id, studentNameClean, studentUsernameClean);
+        const legacyKey = getStudentResultKey(examObj.id, studentNameClean);
+        clearDeletedKeysMark([resultKey, legacyKey]);
 
         const existingList = completedExamsRef.current || [];
-        const existingEntry = existingList.find(
-            e =>
-                String(e.examId) === String(examObj.id) &&
-                String(e.studentName || '').trim().toLowerCase() === studentNameClean.toLowerCase()
-        );
+        const existingEntry = existingList.find(e => {
+            if (String(e.examId) !== String(examObj.id)) return false;
+            if (e.studentUsername && studentUsernameClean) {
+                return String(e.studentUsername).trim().toLowerCase() === studentUsernameClean;
+            }
+            return String(e.studentName || '').trim().toLowerCase() === studentNameClean.toLowerCase();
+        });
 
         let result;
 
@@ -796,6 +855,8 @@ function App() {
             result = normalizeCompletedItem({
                 examId: examObj.id,
                 name: examObj.name,
+                studentId: userObj.id ?? null,
+                studentUsername: studentUsernameClean || null,
                 studentName: studentNameClean,
                 subject: migrateSubjectName(examObj.subject),
                 grade: Number(examObj.grade) || userObj.grade || 0,
@@ -818,8 +879,17 @@ function App() {
                     safeViolations >= 3 ? 'warning' : 'success'
                 );
             } catch (err) {
+                // Simpan ke localStorage agar otomatis dikirim ulang saat koneksi pulih
+                try {
+                    const prevPending = loadLocalSession(LOCAL_STORAGE_KEY_PENDING_RESULTS, []);
+                    localStorage.setItem(
+                        LOCAL_STORAGE_KEY_PENDING_RESULTS,
+                        JSON.stringify(mergeCompletedExams(prevPending, [result]))
+                    );
+                } catch (_) {}
+
                 showToast(
-                    'Hasil tersimpan di layar, namun sinkronisasi ke server sempat tertunda. Coba periksa koneksi.',
+                    'Hasil tersimpan lokal di perangkat. Sinkronisasi ke server akan dilanjutkan otomatis saat koneksi pulih.',
                     'warning'
                 );
             }
@@ -872,7 +942,16 @@ function App() {
             </div>
         );
     } else if (currentUser) {
-        if (currentUser.role === 'admin') {
+        if (selectedExamResult && (currentUser.role === 'admin' || currentUser.role === 'guru')) {
+            content = (
+                <ExamDetail
+                    result={selectedExamResult}
+                    onBack={handleBackToResults}
+                    bankSoal={bankSoal}
+                    examsList={examsList}
+                />
+            );
+        } else if (currentUser.role === 'admin') {
             content = (
                 <AdminDashboard
                     user={currentUser}
@@ -896,48 +975,43 @@ function App() {
                     onDeleteExam={handleDeleteExam}
                     onResetExamToken={handleResetExamToken}
                     completedExams={completedExams}
+                    onViewDetail={handleViewExamDetail}
+                    onResetStudentExam={handleResetStudentExam}
                     onRestoreBackup={handleRestoreBackup}
                 />
             );
         } else if (currentUser.role === 'guru') {
-            if (selectedExamResult) {
-                content = (
-                    <ExamDetail
-                        result={selectedExamResult}
-                        onBack={handleBackToResults}
-                        bankSoal={bankSoal}
-                        examsList={examsList}
-                    />
-                );
-            } else {
-                content = (
-                    <GuruDashboard
-                        user={currentUser}
-                        onLogout={handleLogout}
-                        examsList={examsList}
-                        onAddExam={handleAddExam}
-                        onToggleExamStatus={handleToggleExamStatus}
-                        onDeleteExam={handleDeleteExam}
-                        onResetExamToken={handleResetExamToken}
-                        allCompletedExams={completedExams}
-                        showToast={showToast}
-                        onViewDetail={handleViewExamDetail}
-                        bankSoal={bankSoal}
-                        onAddSoal={handleAddSoal}
-                        onBulkAddSoal={handleBulkAddSoal}
-                        onEditSoal={handleEditSoal}
-                        onDeleteSoal={handleDeleteSoal}
-                        onDeleteAllSoal={handleDeleteAllSoalByFilter}
-                        onResetStudentExam={handleResetStudentExam}
-                        subjectAssignments={subjectAssignments}
-                    />
-                );
-            }
+            content = (
+                <GuruDashboard
+                    user={currentUser}
+                    onLogout={handleLogout}
+                    examsList={examsList}
+                    onAddExam={handleAddExam}
+                    onToggleExamStatus={handleToggleExamStatus}
+                    onDeleteExam={handleDeleteExam}
+                    onResetExamToken={handleResetExamToken}
+                    allCompletedExams={completedExams}
+                    showToast={showToast}
+                    onViewDetail={handleViewExamDetail}
+                    bankSoal={bankSoal}
+                    onAddSoal={handleAddSoal}
+                    onBulkAddSoal={handleBulkAddSoal}
+                    onEditSoal={handleEditSoal}
+                    onDeleteSoal={handleDeleteSoal}
+                    onDeleteAllSoal={handleDeleteAllSoalByFilter}
+                    onResetStudentExam={handleResetStudentExam}
+                    subjectAssignments={subjectAssignments}
+                />
+            );
         } else {
             const activeStudentName = String(currentUser.name || '').trim().toLowerCase();
-            const studentCompletedExams = completedExams.filter(
-                e => String(e.studentName || '').trim().toLowerCase() === activeStudentName
-            );
+            const activeStudentUser = String(currentUser.username || '').trim().toLowerCase();
+            const studentCompletedExams = completedExams.filter(e => {
+                if (e.studentUsername && activeStudentUser) {
+                    return String(e.studentUsername).trim().toLowerCase() === activeStudentUser;
+                }
+                return String(e.studentName || '').trim().toLowerCase() === activeStudentName;
+            });
 
             content = (
                 <SiswaDashboard
