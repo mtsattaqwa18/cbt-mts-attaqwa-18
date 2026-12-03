@@ -1,11 +1,18 @@
 // src/components/AdminDashboard.js
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { SUBJECT_GROUPS, ALL_SUBJECTS, GRADES } from '../constants/subjects';
 import { generateExamToken, normalizeToken } from '../utils/tokenUtils';
 import './AdminDashboard.css';
 
 const LABELS = ['A', 'B', 'C', 'D'];
+
+// Generator ID Integer Unik (aman dari tabrakan saat loop import cepat)
+let uidCounter = 0;
+const generateUniqueId = () => {
+    uidCounter = (uidCounter + 1) % 1000;
+    return Date.now() * 1000 + uidCounter;
+};
 
 // Generator Username Unik Siswa (Contoh: della.7482)
 const generateUniqueUsername = (fullName, grade, existingUsernames = new Set()) => {
@@ -114,7 +121,20 @@ function AdminDashboard({
     const [searchQuery, setSearchQuery] = useState('');
     const [teacherSearchQuery, setTeacherSearchQuery] = useState('');
 
-    // State Tab Bank Soal & Import Soal (seperti GuruDashboard)
+    // State draft lokal untuk input token manual agar tidak bentrok dengan real-time sync saat mengetik
+    const [tokenDrafts, setTokenDrafts] = useState({});
+
+    useEffect(() => {
+        setTokenDrafts(prev => {
+            const next = {};
+            examsList.forEach(ex => {
+                next[ex.id] = prev[ex.id] !== undefined ? prev[ex.id] : getEffectiveExamToken(ex);
+            });
+            return next;
+        });
+    }, [examsList]);
+
+    // State Tab Bank Soal & Import Soal
     const [selectedSubject, setSelectedSubject] = useState(ALL_SUBJECTS[0]);
     const [selectedGrade, setSelectedGrade] = useState(GRADES[0] || 7);
     const [editingQuestion, setEditingQuestion] = useState(null);
@@ -239,7 +259,7 @@ function AdminDashboard({
             </optgroup>
         ));
 
-    // --- HELPER BANK SOAL & IMPORT SOAL (KOMPATIBEL DENGAN CALLBACK GURU / ADMIN) ---
+    // --- HELPER BANK SOAL & IMPORT SOAL ---
     const commitBankSoalUpdate = (nextBankSoal, toastMsg, toastType = 'success') => {
         if (typeof onUpdateQuestions === 'function') {
             onUpdateQuestions(nextBankSoal);
@@ -277,7 +297,7 @@ function AdminDashboard({
         } else {
             const created = {
                 ...payload,
-                id: Date.now() + Math.floor(Math.random() * 1000),
+                id: generateUniqueId(),
             };
             commitBankSoalUpdate([...bankSoal, created], 'Soal berhasil ditambahkan ke Bank Soal.');
         }
@@ -415,7 +435,7 @@ function AdminDashboard({
 
                 const importedQuestions = [];
 
-                rows.slice(1).forEach((row, idx) => {
+                rows.slice(1).forEach((row) => {
                     if (!row || !row[1]) return;
                     const qText = String(row[1]).trim();
                     if (!qText || qText.toLowerCase().includes('pertanyaan')) return;
@@ -435,7 +455,7 @@ function AdminDashboard({
                     const imgUrl = String(row[8] || '').trim();
 
                     importedQuestions.push({
-                        id: Date.now() + idx * 100 + Math.floor(Math.random() * 100),
+                        id: generateUniqueId(),
                         text: qText,
                         imageUrl: imgUrl,
                         options: opts,
@@ -523,7 +543,7 @@ function AdminDashboard({
             });
         } else if (typeof onUpdateExams === 'function') {
             const created = {
-                id: Date.now(),
+                id: generateUniqueId(),
                 name: examForm.name.trim(),
                 subject: examForm.subject,
                 grade: Number(examForm.grade),
@@ -566,9 +586,15 @@ function AdminDashboard({
     const handleRegenerateExamToken = (examId) => {
         if (typeof onResetExamToken === 'function') {
             onResetExamToken(examId);
+            setTokenDrafts(prev => {
+                const copy = { ...prev };
+                delete copy[examId];
+                return copy;
+            });
             return;
         }
         const nextToken = generateExamToken(6);
+        setTokenDrafts(prev => ({ ...prev, [examId]: nextToken }));
         const updated = examsList.map(ex =>
             ex.id === examId
                 ? { ...ex, token: nextToken, examToken: nextToken, requireToken: true }
@@ -577,12 +603,30 @@ function AdminDashboard({
         commitExamsUpdate(updated, `Token sesi diperbarui: ${nextToken}`);
     };
 
-    const handleManualExamTokenChange = (examId, rawValue) => {
+    const handleDraftTokenInput = (examId, rawValue) => {
         const formatted = normalizeToken(rawValue);
+        setTokenDrafts(prev => ({ ...prev, [examId]: formatted }));
+    };
+
+    const handleCommitExamTokenBlur = (examId) => {
+        const exam = examsList.find(ex => ex.id === examId);
+        if (!exam) return;
+
+        const currentSaved = getEffectiveExamToken(exam);
+        const draftVal = normalizeToken(tokenDrafts[examId] ?? currentSaved);
+        if (draftVal === currentSaved) return;
+
         const updated = examsList.map(ex =>
-            ex.id === examId ? { ...ex, token: formatted, examToken: formatted } : ex
+            ex.id === examId
+                ? {
+                      ...ex,
+                      token: draftVal || null,
+                      examToken: draftVal || null,
+                      requireToken: draftVal ? true : Boolean(ex.requireToken),
+                  }
+                : ex
         );
-        commitExamsUpdate(updated);
+        commitExamsUpdate(updated, draftVal ? `Token disimpan: ${draftVal}` : 'Token dikosongkan.');
     };
 
     const handleToggleExamRequireToken = (examId) => {
@@ -591,6 +635,7 @@ function AdminDashboard({
             const nextRequire = !(ex.requireToken ?? false);
             const currentToken = getEffectiveExamToken(ex);
             const nextToken = nextRequire ? (currentToken || generateExamToken(6)) : (currentToken || null);
+            setTokenDrafts(prev => ({ ...prev, [examId]: nextToken || '' }));
             return { ...ex, requireToken: nextRequire, token: nextToken, examToken: nextToken };
         });
         commitExamsUpdate(updated, 'Pengaturan kewajiban token jadwal diperbarui.');
@@ -621,7 +666,7 @@ function AdminDashboard({
         commitExamsUpdate(updated, `Jadwal "${exam.name}" dihapus.`);
     };
 
-    // --- RESET UJIAN SISWA (JIKA PROP TERSEDIA) ---
+    // --- RESET UJIAN SISWA ---
     const handleResetStudentExamClick = async (result, rowKey) => {
         if (typeof onResetStudentExam !== 'function' || resettingRowKey === rowKey) return;
 
@@ -632,13 +677,13 @@ function AdminDashboard({
 
         setResettingRowKey(rowKey);
         try {
-            await onResetStudentExam(result.examId, result.studentName);
+            await onResetStudentExam(result.examId, result.studentName, result.studentUsername || null);
         } finally {
             setResettingRowKey(null);
         }
     };
 
-    // --- EXPORT REKAP NILAI KE EXCEL (.xls) SEPERTI GURU DASHBOARD ---
+    // --- EXPORT REKAP NILAI KE EXCEL (.xls) ---
     const handleExportResultsExcel = () => {
         if (filteredResults.length === 0) {
             showToast('Belum ada data nilai siswa untuk diekspor.', 'warning');
@@ -828,7 +873,7 @@ function AdminDashboard({
         }
 
         const createdStudent = {
-            id: Date.now() + Math.floor(Math.random() * 1000),
+            id: generateUniqueId(),
             name: trimmedName,
             username: trimmedUsername,
             password: trimmedPassword,
@@ -893,7 +938,7 @@ function AdminDashboard({
         }
 
         const createdTeacher = {
-            id: Date.now() + Math.floor(Math.random() * 1000),
+            id: generateUniqueId(),
             name: trimmedName,
             username: trimmedUsername,
             password: trimmedPassword,
@@ -939,7 +984,7 @@ function AdminDashboard({
                 const usedUsernames = new Set(allUsers.map(u => u.username.toLowerCase()));
                 const importedTeachers = [];
 
-                rows.slice(1).forEach((row, idx) => {
+                rows.slice(1).forEach((row) => {
                     if (!row || !row[1]) return;
                     const teacherName = String(row[1]).trim();
                     if (!teacherName || teacherName.toLowerCase().includes('nama lengkap')) return;
@@ -954,7 +999,7 @@ function AdminDashboard({
                     const finalPassword = rawPassword || generateUniquePassword(6);
 
                     importedTeachers.push({
-                        id: Date.now() + idx + Math.random(),
+                        id: generateUniqueId(),
                         name: teacherName,
                         username: finalUsername,
                         password: finalPassword,
@@ -1153,7 +1198,7 @@ function AdminDashboard({
                 const usedUsernames = new Set(allUsers.map(u => u.username.toLowerCase()));
                 const importedStudents = [];
 
-                rows.slice(1).forEach((row, idx) => {
+                rows.slice(1).forEach((row) => {
                     if (!row || !row[1]) return;
                     const studentName = String(row[1]).trim();
                     if (!studentName || studentName.toLowerCase().includes('nama lengkap')) return;
@@ -1171,7 +1216,7 @@ function AdminDashboard({
                     const finalPassword = rawPassword || generateUniquePassword(6);
 
                     importedStudents.push({
-                        id: Date.now() + idx + Math.random(),
+                        id: generateUniqueId(),
                         name: studentName,
                         username: finalUsername,
                         password: finalPassword,
@@ -1219,7 +1264,7 @@ function AdminDashboard({
         }
 
         const newAssignment = {
-            id: Date.now(),
+            id: generateUniqueId(),
             teacherId: Number(assignmentForm.teacherId),
             subject: assignmentForm.subject,
             grade: Number(assignmentForm.grade),
@@ -2085,7 +2130,7 @@ function AdminDashboard({
                             <div className="admin-card-box">
                                 <h4>Pengaturan Token Sesi Ujian</h4>
                                 <p className="header-subtitle" style={{ marginBottom: 0 }}>
-                                    Atur token otomatis atau manual per jadwal asesmen.
+                                    Atur token otomatis atau manual per jadwal asesmen (klik di luar kolom atau tekan Enter untuk menyimpan).
                                 </p>
                             </div>
 
@@ -2104,7 +2149,7 @@ function AdminDashboard({
                                     <tbody>
                                         {examsList.map((exam, idx) => {
                                             const isRequired = Boolean(exam.requireToken);
-                                            const currentToken = getEffectiveExamToken(exam);
+                                            const draftToken = tokenDrafts[exam.id] ?? getEffectiveExamToken(exam);
                                             return (
                                                 <tr key={exam.id}>
                                                     <td>{idx + 1}</td>
@@ -2121,8 +2166,15 @@ function AdminDashboard({
                                                     <td style={{ textAlign: 'center' }}>
                                                         <input
                                                             type="text"
-                                                            value={currentToken}
-                                                            onChange={(e) => handleManualExamTokenChange(exam.id, e.target.value)}
+                                                            value={draftToken}
+                                                            onChange={(e) => handleDraftTokenInput(exam.id, e.target.value)}
+                                                            onBlur={() => handleCommitExamTokenBlur(exam.id)}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === 'Enter') {
+                                                                    e.preventDefault();
+                                                                    e.currentTarget.blur();
+                                                                }
+                                                            }}
                                                             placeholder="TOKEN"
                                                             maxLength={12}
                                                             style={{
@@ -2168,7 +2220,7 @@ function AdminDashboard({
                         </div>
                     )}
 
-                    {/* === TAB 6: IMPORT & BANK SOAL (SEPERTI GURU DASHBOARD) === */}
+                    {/* === TAB 6: IMPORT & BANK SOAL === */}
                     {activeTab === 'banksoal' && (
                         <div>
                             <div className="admin-toolbar">
@@ -2572,7 +2624,7 @@ function AdminDashboard({
                                             const matchedExam = examsList.find(e => e.id === result.examId);
                                             const kkm = matchedExam?.kkm || 75;
                                             const isPassed = Number(result.score) >= kkm;
-                                            const rowKey = `${result.examId}-${result.studentName}-${idx}`;
+                                            const rowKey = `${result.examId}-${result.studentUsername || result.studentName}-${idx}`;
                                             const isResetting = resettingRowKey === rowKey;
 
                                             return (
